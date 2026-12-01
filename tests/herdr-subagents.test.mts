@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import {
+  active,
   addUsage,
   formatUsage,
   isWorkerDir,
@@ -14,6 +15,7 @@ import {
   shellQuote,
   socketPath,
   workerRequest,
+  type WorkerSnapshot,
 } from '../protocol.ts';
 
 test('escape prompt text for a POSIX shell without executing substitutions', () => {
@@ -136,4 +138,49 @@ test('query status and surface follow-up rejection through a Unix socket', async
     await rm(dir, { recursive: true, force: true });
   }
   await assert.rejects(workerRequest(dir), { code: 'ENOENT' });
+});
+
+// Closing a worker depends on two signals: whether Pi in the worker tab is
+// still active (close must refuse), and whether the worker socket answers.
+test('classify the statuses that block close as active', () => {
+  for (const status of ['starting', 'running', 'blocked'])
+    assert.equal(active(status), true, status);
+  for (const status of ['completed', 'failed', 'aborted', 'disconnected'])
+    assert.equal(active(status), false, status);
+});
+
+test('read settled and busy snapshots for the close idle check', async () => {
+  const dir = await mkdtemp('/tmp/pi-subagent-');
+  let snapshot: WorkerSnapshot | undefined;
+  const server = createServer((_req, res) => {
+    if (!snapshot) {
+      res.writeHead(503).end(JSON.stringify({ error: 'Worker is starting.' }));
+      return;
+    }
+    res.end(JSON.stringify(snapshot));
+  });
+  try {
+    await new Promise<void>((resolve, reject) =>
+      server.once('error', reject).listen(socketPath(dir), resolve),
+    );
+    // No answer means no idle confirmation, so close has to refuse.
+    await assert.rejects(workerRequest(dir), /Worker is starting/);
+    snapshot = {
+      status: 'running',
+      output: '',
+      usage: { tokens: 0, cost: 0 },
+    };
+    assert.equal(active((await workerRequest(dir)).status), true);
+    snapshot = {
+      status: 'completed',
+      output: 'Done',
+      usage: { tokens: 1, cost: 0 },
+    };
+    const settled = await workerRequest(dir);
+    assert.equal(active(settled.status), false);
+    assert.equal(settled.output, 'Done');
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await rm(dir, { recursive: true, force: true });
+  }
 });
