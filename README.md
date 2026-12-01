@@ -50,7 +50,7 @@ The parent gets one tool, `herdr_subagent`:
 | `status` | `id` | Read the latest state, response, usage, and Pi session file. |
 | `wait` | `id`; optional `timeoutSeconds` (1 to 600, default 120) | Wait until the worker settles, blocks, disconnects, or times out. |
 | `send` | `id`, `prompt` | Start another turn in the same idle worker. |
-| `close` | `id` | Close only the original pane of a worker that confirms it is idle. |
+| `close` | `id` | Close only the original pane of a worker that confirms it is idle, or release a worker whose pane or tab is already gone. |
 
 Pass an exact `provider/model` ID to select a different model. Use `advisor: false` to exclude the Advisor tools and gates for a reviewer. Prompts must be nonempty and at most 48 KiB.
 
