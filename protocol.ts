@@ -56,12 +56,37 @@ export const shellQuote = (value: string) =>
   `'${value.replaceAll("'", "'\\''")}'`;
 
 /**
- * The `code` of a Herdr CLI error, which the extension carries in the message.
+ * The Herdr error envelope the CLI writes to stderr and `herdr()` carries in
+ * the Error message. Only a complete envelope with a string `error.code` counts;
+ * nested or truncated text must not be mistaken for one.
  */
-export function herdrErrorCode(error: unknown): string | undefined {
-  const match = /"code"\s*:\s*"([a-z_]+)"/.exec(String(error));
-  return match?.[1];
+export function herdrEnvelope(
+  error: unknown,
+): { code: string; message?: string } | undefined {
+  const text =
+    typeof error === 'object' && error !== null && 'message' in error
+      ? (error as Error).message
+      : String(error);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text.trim());
+  } catch {
+    return undefined;
+  }
+  const envelope = parsed as { error?: { code?: unknown; message?: unknown } };
+  const code = envelope?.error?.code;
+  if (typeof code !== 'string' || !code) return undefined;
+  return {
+    code,
+    message:
+      typeof envelope.error?.message === 'string'
+        ? envelope.error.message
+        : undefined,
+  };
 }
+
+/** The `code` of a Herdr CLI error, which the extension carries in the message. */
+export const herdrErrorCode = (error: unknown) => herdrEnvelope(error)?.code;
 
 /** True only when Herdr says the pane does not exist any more. */
 export const paneNotFound = (error: unknown) =>
@@ -127,7 +152,13 @@ export type CloseState =
   | { kind: 'closed' }
   | { kind: 'unavailable' }
   | { kind: 'gone'; status: string; output: string }
-  | { kind: 'pane'; latest?: WorkerSnapshot };
+  | { kind: 'pane'; latest: WorkerSnapshot }
+  | {
+      kind: 'silent';
+      status: string;
+      output: string;
+      ownership: PaneOwnership;
+    };
 
 /**
  * Decide what close should do. A closed worker is already done, a gone pane is
@@ -144,11 +175,17 @@ export function closePlan(state: CloseState): ClosePlan {
         action: 'release',
         change: releaseChange(state.status, state.output),
       };
-    case 'pane': {
-      if (!state.latest || active(state.latest.status))
-        throw new Error(busyMessage);
+    case 'pane':
+      if (active(state.latest.status)) throw new Error(busyMessage);
       return { action: 'stop', change: { ...state.latest, ...closure } };
-    }
+    case 'silent':
+      // Pi did not answer; only a pane that is now gone may be released.
+      if (state.ownership === 'gone')
+        return {
+          action: 'release',
+          change: releaseChange(state.status, state.output),
+        };
+      throw new Error(busyMessage);
   }
 }
 

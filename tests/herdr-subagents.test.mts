@@ -220,6 +220,18 @@ test('classify a Herdr pane as gone only when Herdr says so', () => {
   assert.equal(paneNotFound('plain failure'), false);
   assert.equal(paneNotFound(undefined), false);
 
+  // Only the envelope's own error.code counts, not the first "code" in the text.
+  const nested = new Error(
+    '{"error":{"details":{"code":"pane_not_found"},"code":"ipc_error"},"id":"cli:pane:get"}',
+  );
+  assert.equal(herdrErrorCode(nested), 'ipc_error');
+  assert.equal(paneNotFound(nested), false);
+  // A truncated envelope is not an envelope.
+  assert.equal(herdrErrorCode('{"error":{"code":"pane_not_found"'), undefined);
+  assert.equal(paneNotFound('{"error":{"code":"pane_not_found"'), false);
+  assert.equal(herdrErrorCode('{"error":{"code":42}}'), undefined);
+  assert.equal(herdrErrorCode('Herdr pane close failed.'), undefined);
+
   // A malformed pane payload is inconclusive: never evidence of a dead pane.
   assert.deepEqual(paneRef({ ...pane }), pane);
   for (const malformed of [
@@ -416,3 +428,29 @@ test('keep a saved output whether the poll or close sees the dead pane first', (
   assert.deepEqual(release(empty.status, empty.output, empty), explained);
 });
 
+test('release a worker whose pane dies while Pi is silent', () => {
+  // Still ours: Pi must prove it is idle before close touches the pane.
+  assert.throws(
+    () =>
+      closePlan({
+        kind: 'silent',
+        status: 'running',
+        output: '',
+        ownership: 'owned',
+      }),
+    /Cannot confirm the worker is idle/,
+  );
+  // Gone since the lookup: release instead of demanding a second close.
+  assert.deepEqual(
+    closePlan({
+      kind: 'silent',
+      status: 'running',
+      output: 'partial',
+      ownership: 'gone',
+    }),
+    {
+      action: 'release',
+      change: { closed: true, connected: false, status: 'disconnected' },
+    },
+  );
+});

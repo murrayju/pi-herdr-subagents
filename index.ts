@@ -253,21 +253,25 @@ export default function (pi: ExtensionAPI) {
     return pane;
   }
 
+  const ownershipOf = async (worker: Worker) =>
+    paneOwnership(worker.pane, await paneLookup(worker.pane.pane_id));
+
   async function closePlanFor(worker: Worker): Promise<ClosePlan> {
     if (worker.closed) return closePlan({ kind: 'closed' });
     if (worker.server !== serverSocket)
       return closePlan({ kind: 'unavailable' });
     const { status, output } = worker;
-    const ownership = paneOwnership(
-      worker.pane,
-      await paneLookup(worker.pane.pane_id),
-    );
-    return ownership === 'gone'
-      ? closePlan({ kind: 'gone', status, output })
-      : closePlan({
-          kind: 'pane',
-          latest: await workerRequest(worker.dir).catch(() => undefined),
-        });
+    if ((await ownershipOf(worker)) === 'gone')
+      return closePlan({ kind: 'gone', status, output });
+    const latest = await workerRequest(worker.dir).catch(() => undefined);
+    if (latest) return closePlan({ kind: 'pane', latest });
+    // Pi not answering may mean the pane died since the lookup.
+    return closePlan({
+      kind: 'silent',
+      status,
+      output,
+      ownership: await ownershipOf(worker),
+    });
   }
 
   async function focus(worker: Worker) {
