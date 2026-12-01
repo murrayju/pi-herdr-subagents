@@ -23,7 +23,7 @@ import {
   isWorkerDir,
   maxPromptBytes,
   paneNotFound,
-  paneOwnership,
+  savedPaneOwnership,
   shellQuote,
   startupMs,
   unavailableMessage,
@@ -115,8 +115,8 @@ export default function (pi: ExtensionAPI) {
     }
   }
 
-  const ownershipOf = async (worker: Worker) =>
-    paneOwnership(worker.pane, await paneLookup(worker.pane.pane_id));
+  const ownershipOf = (worker: Worker) =>
+    savedPaneOwnership(worker.pane, paneLookup);
 
   /** Definitive evidence that the pane is gone; an inconclusive read is not. */
   const paneGone = (worker: Worker) =>

@@ -128,6 +128,20 @@ export function paneOwnership(
   throw lookup.error;
 }
 
+/**
+ * Resolve the saved worker pane through Herdr. The saved reference is validated
+ * and trimmed first, because Herdr does not trim: `pane get ' wB:p7 '` answers
+ * pane_not_found for a live `wB:p7`. The normalized reference is used for both
+ * the lookup and the terminal comparison.
+ */
+export async function savedPaneOwnership(
+  saved: PaneRef,
+  lookup: (paneId: string) => Promise<PaneLookup>,
+): Promise<PaneOwnership> {
+  const recorded = paneRef(saved, 'the saved worker');
+  return paneOwnership(recorded, await lookup(recorded.pane_id));
+}
+
 const closure: WorkerClosure = { closed: true, connected: false };
 
 /**

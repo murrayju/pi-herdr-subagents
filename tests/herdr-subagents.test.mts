@@ -17,6 +17,7 @@ import {
   paneNotFound,
   paneOwnership,
   paneRef,
+  savedPaneOwnership,
   sessionUsage,
   settledResult,
   shellQuote,
@@ -445,4 +446,49 @@ test('release a gone worker, keeping its saved output and usage', () => {
       merged({ ...saved, status }, gone(status, saved.output)),
       { ...saved, status, closed: true, connected: false },
     );
+});
+
+test('normalize the saved pane id before Herdr is asked', async () => {
+  const asked: string[] = [];
+  const owned = await savedPaneOwnership(
+    { pane_id: ' wB:p7 ', terminal_id: ' term_1 ' },
+    async (paneId) => {
+      asked.push(paneId);
+      return { pane: { pane_id: paneId, terminal_id: 'term_1' } };
+    },
+  );
+  // Herdr does not trim, so the trimmed id must be the one it sees.
+  assert.deepEqual(asked, ['wB:p7']);
+  assert.deepEqual(owned, {
+    state: 'owned',
+    pane: { pane_id: 'wB:p7', terminal_id: 'term_1' },
+  });
+
+  // An unusable saved reference is rejected before any Herdr call is made.
+  let called = false;
+  await assert.rejects(
+    savedPaneOwnership({ pane_id: '  ', terminal_id: 'term_1' }, async () => {
+      called = true;
+      return { error: new Error('unreachable') };
+    }),
+    /Incomplete pane/,
+  );
+  assert.equal(called, false);
+
+  // A lookup failure for the normalized id is classified as usual.
+  await assert.rejects(
+    savedPaneOwnership({ pane_id: 'wB:p7', terminal_id: 'term_1' }, async () => ({
+      error: Object.assign(new Error('connect ENOENT'), { code: 'ENOENT' }),
+    })),
+    /connect ENOENT/,
+  );
+  assert.deepEqual(
+    await savedPaneOwnership(
+      { pane_id: ' wB:p7 ', terminal_id: 'term_1' },
+      async () => ({
+        error: new Error('{"error":{"code":"pane_not_found"},"id":"cli:pane:get"}'),
+      }),
+    ),
+    { state: 'gone' },
+  );
 });
