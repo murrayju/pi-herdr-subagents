@@ -8,7 +8,7 @@ export const maxPromptBytes = 48 * 1024;
 export const startupMs = 60_000;
 export const unavailableMessage =
   'This worker tab is not available in the current Herdr session.';
-export const busyMessage =
+const busyMessage =
   'Cannot confirm the worker is idle. Open its tab to inspect or stop it.';
 export const disconnectOutput =
   'Cannot reach Pi in this tab. Open the tab to check startup, trust prompts, or errors.';
@@ -40,11 +40,12 @@ export type WorkerClosure = {
   connected: false;
   status?: WorkerStatus | 'disconnected';
   output?: string;
+  usage?: Usage;
+  sessionFile?: string;
 };
 export type ClosePlan =
   | { action: 'done' }
-  | { action: 'release'; change: WorkerClosure }
-  | { action: 'stop'; change: WorkerClosure; snapshot: WorkerSnapshot };
+  | { action: 'release' | 'stop'; change: WorkerClosure };
 
 export const active = (status: string) =>
   status === 'starting' || status === 'running' || status === 'blocked';
@@ -65,16 +66,35 @@ export const paneNotFound = (error: unknown) =>
   herdrErrorCode(error) === 'pane_not_found';
 
 /**
+ * A pane payload is only usable when it names both the pane and its terminal.
+ * Anything else is inconclusive, never evidence that a pane is gone.
+ */
+export function paneRef(value: unknown): PaneRef {
+  const pane = value as Partial<PaneRef> | undefined;
+  if (
+    typeof pane?.pane_id !== 'string' ||
+    !pane.pane_id ||
+    typeof pane.terminal_id !== 'string' ||
+    !pane.terminal_id
+  )
+    throw new Error('Herdr returned an incomplete worker pane.');
+  return { pane_id: pane.pane_id, terminal_id: pane.terminal_id };
+}
+
+/**
  * Decide whether the recorded pane still belongs to the worker.
  * A pane Herdr no longer knows, or a pane whose terminal was replaced, is gone;
- * every other lookup failure is rethrown so close cannot hide it.
+ * every other lookup failure, including a malformed pane, is rethrown so close
+ * cannot hide it.
  */
 export function paneOwnership(
   recorded: PaneRef,
   lookup: PaneLookup,
 ): PaneOwnership {
-  if ('pane' in lookup)
-    return lookup.pane.terminal_id === recorded.terminal_id ? 'owned' : 'gone';
+  if ('pane' in lookup) {
+    const found = paneRef(lookup.pane);
+    return found.terminal_id === recorded.terminal_id ? 'owned' : 'gone';
+  }
   if (paneNotFound(lookup.error)) return 'gone';
   throw lookup.error;
 }
@@ -84,7 +104,7 @@ const closure: WorkerClosure = { closed: true, connected: false };
 export type CloseState =
   | { kind: 'closed' }
   | { kind: 'unavailable' }
-  | { kind: 'gone'; status: string }
+  | { kind: 'gone'; status: string; output: string }
   | { kind: 'pane'; latest?: WorkerSnapshot };
 
 /**
@@ -101,13 +121,17 @@ export function closePlan(state: CloseState): ClosePlan {
       return {
         action: 'release',
         change: active(state.status)
-          ? { ...closure, status: 'disconnected', output: disconnectOutput }
+          ? {
+              ...closure,
+              status: 'disconnected',
+              ...(state.output ? {} : { output: disconnectOutput }),
+            }
           : closure,
       };
     case 'pane': {
       if (!state.latest || active(state.latest.status))
         throw new Error(busyMessage);
-      return { action: 'stop', change: closure, snapshot: state.latest };
+      return { action: 'stop', change: { ...state.latest, ...closure } };
     }
   }
 }

@@ -15,11 +15,13 @@ import {
   isWorkerDir,
   paneNotFound,
   paneOwnership,
+  paneRef,
   sessionUsage,
   settledResult,
   shellQuote,
   socketPath,
   workerRequest,
+  type PaneRef,
   type WorkerSnapshot,
 } from '../protocol.ts';
 
@@ -210,6 +212,22 @@ test('classify a Herdr pane as gone only when Herdr says so', () => {
   assert.equal(paneNotFound('plain failure'), false);
   assert.equal(paneNotFound(undefined), false);
 
+  // A malformed pane payload is inconclusive: never evidence of a dead pane.
+  assert.deepEqual(paneRef({ ...pane }), pane);
+  for (const malformed of [
+    { pane_id: 'wB:p7' },
+    { terminal_id: 'term_original' },
+    { pane_id: '', terminal_id: 'term_original' },
+    { pane_id: 'wB:p7', terminal_id: '' },
+    { pane_id: 'wB:p7', terminal_id: 42 },
+    {},
+  ])
+    assert.throws(
+      () => paneOwnership(pane, { pane: malformed as unknown as PaneRef }),
+      /incomplete worker pane/,
+    );
+  assert.throws(() => paneRef(undefined), /incomplete worker pane/);
+
   // Every other Herdr or IPC failure must reach the caller unchanged.
   const otherCode = new Error(
     '{"error":{"code":"pane_busy","message":"pane is busy"},"id":"cli:pane:close"}',
@@ -240,7 +258,7 @@ test('plan close for closed, gone, unavailable, busy, and idle workers', () => {
 
   // A worker whose pane died is released without another Herdr call.
   assert.deepEqual(
-    closePlan({ kind: 'gone', status: 'completed' }),
+    closePlan({ kind: 'gone', status: 'completed', output: 'done' }),
     { action: 'release', change },
   );
 
@@ -263,10 +281,10 @@ test('plan close for closed, gone, unavailable, busy, and idle workers', () => {
   );
 
   // An idle live pane is closed, keeping its last snapshot.
-  assert.deepEqual(
-    closePlan({ kind: 'pane', latest: snapshot('completed') }),
-    { action: 'stop', change, snapshot: snapshot('completed') },
-  );
+  assert.deepEqual(closePlan({ kind: 'pane', latest: snapshot('completed') }), {
+    action: 'stop',
+    change: { ...snapshot('completed'), ...change },
+  });
 });
 
 test('release a gone pane without leaving an active worker counted as running', () => {
@@ -276,8 +294,8 @@ test('release a gone pane without leaving an active worker counted as running', 
     connected: true,
     closed: false,
   };
-  const release = (status: string, worker: object = base) => {
-    const plan = closePlan({ kind: 'gone', status });
+  const release = (status: string, worker: { output: string } = base) => {
+    const plan = closePlan({ kind: 'gone', status, output: worker.output });
     // A throw narrows the plan even where node types are unavailable.
     if (plan.action !== 'release')
       throw new Error(`expected a release plan for ${status}`);
@@ -296,8 +314,16 @@ test('release a gone pane without leaving an active worker counted as running', 
       closed: true,
       connected: false,
       status: 'disconnected',
-      output: disconnectOutput,
     });
+
+  // With no output saved, the reason takes its place.
+  assert.deepEqual(release('running', { ...base, output: '' }), {
+    ...base,
+    output: disconnectOutput,
+    closed: true,
+    connected: false,
+    status: 'disconnected',
+  });
 
   // A settled worker keeps its own status and output, and its usage.
   for (const status of ['completed', 'failed', 'aborted', 'disconnected'])

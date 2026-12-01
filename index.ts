@@ -17,13 +17,13 @@ import { Type } from 'typebox';
 import {
   active,
   addUsage,
-  busyMessage,
   closePlan,
   disconnectOutput,
   formatUsage,
   isWorkerDir,
   maxPromptBytes,
   paneOwnership,
+  paneRef,
   shellQuote,
   startupMs,
   unavailableMessage,
@@ -31,7 +31,6 @@ import {
   workerRequest,
   type ClosePlan,
   type PaneLookup,
-  type PaneRef,
   type WorkerSnapshot,
 } from './protocol.ts';
 
@@ -108,9 +107,8 @@ export default function (pi: ExtensionAPI) {
 
   async function paneLookup(paneId: string): Promise<PaneLookup> {
     try {
-      const result = await herdr<{ pane?: PaneRef }>('pane', 'get', paneId);
-      if (!result?.pane) throw new Error('Herdr returned no pane for it.');
-      return { pane: result.pane };
+      const result = await herdr<{ pane?: unknown }>('pane', 'get', paneId);
+      return { pane: paneRef(result?.pane) };
     } catch (error) {
       return { error };
     }
@@ -265,7 +263,11 @@ export default function (pi: ExtensionAPI) {
       await paneLookup(worker.pane.pane_id),
     );
     return ownership === 'gone'
-      ? closePlan({ kind: 'gone', status: worker.status })
+      ? closePlan({
+          kind: 'gone',
+          status: worker.status,
+          output: worker.output,
+        })
       : closePlan({
           kind: 'pane',
           latest: await workerRequest(worker.dir).catch(() => undefined),
@@ -626,10 +628,7 @@ export default function (pi: ExtensionAPI) {
           if (plan.action === 'stop')
             await herdr('pane', 'close', worker.pane.pane_id);
           if (plan.action !== 'done') {
-            save(worker, {
-              ...(plan.action === 'stop' ? plan.snapshot : {}),
-              ...plan.change,
-            });
+            save(worker, plan.change);
             await rm(worker.dir, { recursive: true, force: true });
           }
         }
