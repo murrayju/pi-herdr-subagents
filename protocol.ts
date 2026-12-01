@@ -33,7 +33,7 @@ export type WorkerSnapshot = {
 };
 
 export type PaneRef = { pane_id: string; terminal_id: string };
-export type PaneLookup = { pane: PaneRef } | { error: unknown };
+export type PaneLookup = { pane: unknown } | { error: unknown };
 export type PaneOwnership = 'owned' | 'gone';
 export type WorkerClosure = {
   closed: true;
@@ -56,37 +56,28 @@ export const shellQuote = (value: string) =>
   `'${value.replaceAll("'", "'\\''")}'`;
 
 /**
- * The Herdr error envelope the CLI writes to stderr and `herdr()` carries in
- * the Error message. Only a complete envelope with a string `error.code` counts;
- * nested or truncated text must not be mistaken for one.
+ * The `code` of the Herdr error envelope, which the CLI writes to stderr and
+ * `herdr()` carries in the Error message. Any line may carry the envelope, so a
+ * wrapper warning line reveals rather than hides it; only a complete envelope
+ * with a string `error.code` counts, so nested codes and truncated JSON do not.
  */
-export function herdrEnvelope(
-  error: unknown,
-): { code: string; message?: string } | undefined {
+export function herdrErrorCode(error: unknown): string | undefined {
   const text =
     typeof error === 'object' && error !== null && 'message' in error
       ? (error as Error).message
       : String(error);
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text.trim());
-  } catch {
-    return undefined;
+  for (const line of text.split('\n').reverse()) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line.trim());
+    } catch {
+      continue;
+    }
+    const code = (parsed as { error?: { code?: unknown } }).error?.code;
+    if (typeof code === 'string' && code) return code;
   }
-  const envelope = parsed as { error?: { code?: unknown; message?: unknown } };
-  const code = envelope?.error?.code;
-  if (typeof code !== 'string' || !code) return undefined;
-  return {
-    code,
-    message:
-      typeof envelope.error?.message === 'string'
-        ? envelope.error.message
-        : undefined,
-  };
+  return undefined;
 }
-
-/** The `code` of a Herdr CLI error, which the extension carries in the message. */
-export const herdrErrorCode = (error: unknown) => herdrEnvelope(error)?.code;
 
 /** True only when Herdr says the pane does not exist any more. */
 export const paneNotFound = (error: unknown) =>
@@ -154,12 +145,7 @@ export type CloseState =
   | { kind: 'unavailable' }
   | { kind: 'gone'; status: string; output: string }
   | { kind: 'pane'; latest: WorkerSnapshot }
-  | {
-      kind: 'silent';
-      status: string;
-      output: string;
-      ownership: PaneOwnership;
-    };
+  | { kind: 'silent' };
 
 /**
  * Decide what close should do. A closed worker is already done, a gone pane is
@@ -180,12 +166,7 @@ export function closePlan(state: CloseState): ClosePlan {
       if (active(state.latest.status)) throw new Error(busyMessage);
       return { action: 'stop', change: { ...state.latest, ...closure } };
     case 'silent':
-      // Pi did not answer; only a pane that is now gone may be released.
-      if (state.ownership === 'gone')
-        return {
-          action: 'release',
-          change: releaseChange(state.status, state.output),
-        };
+      // Pi did not answer and the pane is still ours: it must prove it is idle.
       throw new Error(busyMessage);
   }
 }

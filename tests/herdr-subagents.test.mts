@@ -232,6 +232,24 @@ test('classify a Herdr pane as gone only when Herdr says so', () => {
   assert.equal(herdrErrorCode('{"error":{"code":42}}'), undefined);
   assert.equal(herdrErrorCode('Herdr pane close failed.'), undefined);
 
+  // A wrapper warning line must reveal the envelope, not hide it.
+  const line = '{"error":{"code":"pane_not_found","id":"cli:pane:get"}}';
+  for (const text of [`mise WARN deprecated\n${line}`, `${line}\nnote`]) {
+    assert.equal(herdrErrorCode(text), 'pane_not_found');
+    assert.equal(paneNotFound(new Error(text)), true);
+  }
+  // Extra text does not make a truncated envelope complete.
+  assert.equal(herdrErrorCode(`warn\n{"error":{"code":"pane_not_found"`), undefined);
+
+  // A wrapper warning line must reveal the envelope, not hide it.
+  const envelope = '{"error":{"code":"pane_not_found","id":"cli:pane:get"}}';
+  for (const text of [`mise WARN deprecated\n${envelope}`, `${envelope}\nnote`]) {
+    assert.equal(herdrErrorCode(text), 'pane_not_found');
+    assert.equal(paneNotFound(new Error(text)), true);
+  }
+  // Extra text does not make a truncated envelope complete.
+  assert.equal(herdrErrorCode(`warn\n{"error":{"code":"pane_not_found"`), undefined);
+
   // A malformed pane payload is inconclusive: never evidence of a dead pane.
   assert.deepEqual(paneRef({ ...pane }), pane);
   for (const malformed of [
@@ -329,14 +347,17 @@ test('plan close for closed, gone, unavailable, busy, and idle workers', () => {
     /not available in the current Herdr session/,
   );
 
-  // A live pane must prove it is idle before close touches it.
+  // A live pane must prove it is idle before close touches it, and a failed
+  // socket check followed by a still-owned pane refuses the same way.
   for (const status of ['starting', 'running', 'blocked'] as const)
     assert.throws(
-      () =>
-        closePlan({ kind: 'pane', latest: snapshot(status) }),
+      () => closePlan({ kind: 'pane', latest: snapshot(status) }),
       /Cannot confirm the worker is idle/,
     );
-
+  assert.throws(
+    () => closePlan({ kind: 'silent' }),
+    /Cannot confirm the worker is idle/,
+  );
 
   // An idle live pane is closed, keeping its last snapshot.
   assert.deepEqual(closePlan({ kind: 'pane', latest: snapshot('completed') }), {
@@ -345,58 +366,11 @@ test('plan close for closed, gone, unavailable, busy, and idle workers', () => {
   });
 });
 
-test('release a gone pane without leaving an active worker counted as running', () => {
-  const base = {
-    output: 'partial output',
-    usage: { tokens: 9, cost: 0.02, input: 4, output: 5 },
-    connected: true,
-    closed: false,
-  };
-  const release = (status: string, worker: { output: string } = base) => {
-    const plan = closePlan({ kind: 'gone', status, output: worker.output });
-    // A throw narrows the plan even where node types are unavailable.
-    if (plan.action !== 'release')
-      throw new Error(`expected a release plan for ${status}`);
-    return { ...worker, ...plan.change };
-  };
-
-  assert.equal(
-    disconnectOutput,
-    'Cannot reach Pi in this tab. Open the tab to check startup, trust prompts, or errors.',
-  );
-  // An active worker must stop counting as running in the footer, and its
-  // last known output and usage are kept.
-  for (const status of ['starting', 'running', 'blocked'])
-    assert.deepEqual(release(status), {
-      ...base,
-      closed: true,
-      connected: false,
-      status: 'disconnected',
-    });
-
-  // With no output saved, the reason takes its place.
-  assert.deepEqual(release('running', { ...base, output: '' }), {
-    ...base,
-    output: disconnectOutput,
-    closed: true,
-    connected: false,
-    status: 'disconnected',
-  });
-
-  // A settled worker keeps its own status and output, and its usage.
-  for (const status of ['completed', 'failed', 'aborted', 'disconnected'])
-    assert.deepEqual(release(status), {
-      ...base,
-      closed: true,
-      connected: false,
-    });
-});
-
-test('keep a saved output whether the poll or close sees the dead pane first', () => {
+test('release a gone worker, keeping its saved output and usage', () => {
   const saved = {
     status: 'blocked' as const,
     output: 'last turn output',
-    usage: { tokens: 5, cost: 0.01 },
+    usage: { tokens: 9, cost: 0.02, input: 4, output: 5 },
     connected: true,
     closed: false,
   };
@@ -406,11 +380,17 @@ test('keep a saved output whether the poll or close sees the dead pane first', (
     closed: true,
     connected: false,
   };
-  const release = (status: string, output: string, worker: object) => ({
+  const merged = (worker: { status: string; output: string }, ...change: object[]) => ({
     ...worker,
-    ...changeOf(closePlan({ kind: 'gone', status, output })),
+    ...Object.assign({}, ...change),
   });
+  const gone = (status: string, output: string) =>
+    changeOf(closePlan({ kind: 'gone', status, output }));
 
+  assert.equal(
+    disconnectOutput,
+    'Cannot reach Pi in this tab. Open the tab to check startup, trust prompts, or errors.',
+  );
   // The poll and the release share one decision: a saved output is kept, and
   // the explanation only fills an empty one.
   assert.deepEqual(disconnectChange('launch error'), { status: 'disconnected' });
@@ -419,47 +399,36 @@ test('keep a saved output whether the poll or close sees the dead pane first', (
     output: disconnectOutput,
   });
 
-  // Poll first: it keeps the output, and the later release keeps it too.
-  const polled = { ...saved, ...disconnectChange(saved.output) };
-  assert.deepEqual(release(polled.status, polled.output, polled), released);
+  // Close before any poll: an active worker stops counting as running, and its
+  // output and usage are kept.
+  for (const status of ['starting', 'running', 'blocked'])
+    assert.deepEqual(
+      merged({ ...saved, status }, gone(status, saved.output)),
+      released,
+    );
 
-  // Close before any poll: the release itself keeps the output.
-  assert.deepEqual(release(saved.status, saved.output, saved), released);
+  // Poll first: the poll keeps the output, and the later release keeps it too.
+  const polled = { ...saved, ...disconnectChange(saved.output) };
+  assert.deepEqual(polled, { ...saved, status: 'disconnected' });
+  assert.deepEqual(merged(polled, gone(polled.status, polled.output)), released);
 
   // With no output saved, either order ends with the explanation.
   const empty = { ...saved, output: '' };
   const explained = { ...released, output: disconnectOutput };
-  const polledEmpty = { ...empty, ...disconnectChange(empty.output) };
   assert.deepEqual(
-    release(polledEmpty.status, polledEmpty.output, polledEmpty),
+    merged(empty, gone(empty.status, empty.output)),
     explained,
   );
-  assert.deepEqual(release(empty.status, empty.output, empty), explained);
-});
-
-test('release a worker whose pane dies while Pi is silent', () => {
-  // Still ours: Pi must prove it is idle before close touches the pane.
-  assert.throws(
-    () =>
-      closePlan({
-        kind: 'silent',
-        status: 'running',
-        output: '',
-        ownership: 'owned',
-      }),
-    /Cannot confirm the worker is idle/,
-  );
-  // Gone since the lookup: release instead of demanding a second close.
+  const polledEmpty = { ...empty, ...disconnectChange(empty.output) };
   assert.deepEqual(
-    closePlan({
-      kind: 'silent',
-      status: 'running',
-      output: 'partial',
-      ownership: 'gone',
-    }),
-    {
-      action: 'release',
-      change: { closed: true, connected: false, status: 'disconnected' },
-    },
+    merged(polledEmpty, gone(polledEmpty.status, polledEmpty.output)),
+    explained,
   );
+
+  // A settled worker keeps its own status and output, and its usage.
+  for (const status of ['completed', 'failed', 'aborted', 'disconnected'])
+    assert.deepEqual(
+      merged({ ...saved, status }, gone(status, saved.output)),
+      { ...saved, status, closed: true, connected: false },
+    );
 });

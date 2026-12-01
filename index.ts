@@ -24,7 +24,6 @@ import {
   maxPromptBytes,
   paneNotFound,
   paneOwnership,
-  paneRef,
   shellQuote,
   startupMs,
   unavailableMessage,
@@ -109,23 +108,21 @@ export default function (pi: ExtensionAPI) {
   async function paneLookup(paneId: string): Promise<PaneLookup> {
     try {
       const result = await herdr<{ pane?: unknown }>('pane', 'get', paneId);
-      return { pane: paneRef(result?.pane) };
+      return { pane: result?.pane };
     } catch (error) {
       return { error };
     }
   }
 
-  async function paneGone(worker: Worker) {
-    try {
-      return (
-        paneOwnership(worker.pane, await paneLookup(worker.pane.pane_id)) ===
-        'gone'
-      );
-    } catch {
-      // An inconclusive lookup is not evidence that the pane is gone.
-      return false;
-    }
-  }
+  const ownershipOf = async (worker: Worker) =>
+    paneOwnership(worker.pane, await paneLookup(worker.pane.pane_id));
+
+  /** Definitive evidence that the pane is gone; an inconclusive read is not. */
+  const paneGone = (worker: Worker) =>
+    ownershipOf(worker).then(
+      (ownership) => ownership === 'gone',
+      () => false,
+    );
 
   function updateFooter() {
     const list = [...workers.values()];
@@ -253,9 +250,6 @@ export default function (pi: ExtensionAPI) {
     return pane;
   }
 
-  const ownershipOf = async (worker: Worker) =>
-    paneOwnership(worker.pane, await paneLookup(worker.pane.pane_id));
-
   async function closePlanFor(worker: Worker): Promise<ClosePlan> {
     if (worker.closed) return closePlan({ kind: 'closed' });
     if (worker.server !== serverSocket)
@@ -266,12 +260,9 @@ export default function (pi: ExtensionAPI) {
     const latest = await workerRequest(worker.dir).catch(() => undefined);
     if (latest) return closePlan({ kind: 'pane', latest });
     // Pi not answering may mean the pane died since the lookup.
-    return closePlan({
-      kind: 'silent',
-      status,
-      output,
-      ownership: await ownershipOf(worker),
-    });
+    return (await ownershipOf(worker)) === 'gone'
+      ? closePlan({ kind: 'gone', status, output })
+      : closePlan({ kind: 'silent' });
   }
 
   async function focus(worker: Worker) {
