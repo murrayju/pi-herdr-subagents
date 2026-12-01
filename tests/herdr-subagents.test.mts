@@ -18,6 +18,8 @@ import {
   paneNotFound,
   paneOwnership,
   paneRef,
+  paneWorkspaceId,
+  resolveWorkspaceId,
   savedPaneOwnership,
   sessionUsage,
   settledResult,
@@ -117,6 +119,88 @@ test('distinguish successful, failed, and aborted Pi runs', () => {
   );
   assert.equal(settledResult(undefined, true).status, 'aborted');
   assert.equal(settledResult(undefined, false).status, 'failed');
+});
+
+test('resolve the workspace that holds the caller pane at launch time', async () => {
+  const lookedUp: string[] = [];
+  const workspace = await resolveWorkspaceId('wKB', 'wKB:pG', async (paneId) => {
+    lookedUp.push(paneId);
+    return {
+      type: 'pane_info',
+      pane: { pane_id: paneId, workspace_id: 'wMA' },
+    };
+  });
+  assert.deepEqual(lookedUp, ['wKB:pG']);
+  assert.equal(workspace, 'wMA');
+  assert.equal(
+    await resolveWorkspaceId('wKB', '  wKB:pG  ', async (paneId) => {
+      lookedUp.push(paneId);
+      return { pane: { workspace_id: 'wMA' } };
+    }),
+    'wMA',
+  );
+  assert.deepEqual(lookedUp, ['wKB:pG', 'wKB:pG']);
+});
+
+test('read a bare or enveloped pane workspace id and trim it', async () => {
+  assert.equal(paneWorkspaceId({ pane: { workspace_id: '  wMA\n' } }), 'wMA');
+  assert.equal(paneWorkspaceId({ workspace_id: 'wMA' }), 'wMA');
+});
+
+test('fall back to the inherited workspace when the pane payload has no usable id', async () => {
+  const unusable = [
+    undefined,
+    null,
+    'wMA',
+    {},
+    { type: 'pane_info' },
+    { pane: undefined },
+    { pane: null },
+    { pane: {} },
+    { pane: { workspace_id: undefined } },
+    { pane: { workspace_id: null } },
+    { pane: { workspace_id: '' } },
+    { pane: { workspace_id: '   ' } },
+    { pane: { workspace_id: 7 } },
+    { pane: { workspace_id: { id: 'wMA' } } },
+  ];
+  for (const payload of unusable)
+    assert.equal(
+      await resolveWorkspaceId('wKB', 'wKB:pG', async () => payload),
+      'wKB',
+      `payload ${JSON.stringify(payload)}`,
+    );
+});
+
+test('fall back to the inherited workspace when the pane lookup fails or is skipped', async () => {
+  assert.equal(
+    await resolveWorkspaceId('wKB', 'wKB:pG', async () => {
+      throw new Error('{"code":"pane_not_found"}');
+    }),
+    'wKB',
+  );
+  assert.equal(
+    await resolveWorkspaceId('wKB', 'wKB:pG', async () => {
+      throw new Error('herdr exited 1');
+    }),
+    'wKB',
+  );
+  const lookedUp: string[] = [];
+  const readPane = async (paneId: string) => {
+    lookedUp.push(paneId);
+    return { pane: { workspace_id: 'wMA' } };
+  };
+  assert.equal(await resolveWorkspaceId('wKB', undefined, readPane), 'wKB');
+  assert.equal(await resolveWorkspaceId('wKB', '', readPane), 'wKB');
+  assert.equal(await resolveWorkspaceId('wKB', '   ', readPane), 'wKB');
+  assert.deepEqual(lookedUp, []);
+});
+
+test('always hand a workspace string to tab create', async () => {
+  const empty = await resolveWorkspaceId('', undefined, async () => undefined);
+  assert.equal(typeof empty, 'string');
+  const kept = await resolveWorkspaceId('wKB', 'wKB:pG', async () => ({}));
+  assert.equal(kept, 'wKB');
 });
 
 test('query status and surface follow-up rejection through a Unix socket', async () => {
