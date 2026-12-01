@@ -212,9 +212,6 @@ export function closePlan(state: CloseState): ClosePlan {
   }
 }
 
-const usableId = (value: unknown) =>
-  typeof value === 'string' && value.trim() ? value.trim() : undefined;
-
 /**
  * Read the workspace id out of a `herdr pane get` payload. Herdr answers with
  * `{ pane: { workspace_id }, type: 'pane_info' }`, but accept the bare pane too
@@ -225,7 +222,7 @@ export function paneWorkspaceId(payload: unknown): string | undefined {
   const candidate =
     'pane' in payload ? (payload as { pane?: unknown }).pane : payload;
   if (!candidate || typeof candidate !== 'object') return undefined;
-  return usableId((candidate as { workspace_id?: unknown }).workspace_id);
+  return id((candidate as { workspace_id?: unknown }).workspace_id) || undefined;
 }
 
 /**
@@ -242,10 +239,10 @@ export async function resolveWorkspaceId(
   paneId: string | undefined,
   readPane: (paneId: string) => Promise<unknown>,
 ): Promise<string> {
-  const id = usableId(paneId);
-  if (!id) return inherited;
+  const live = id(paneId);
+  if (!live) return inherited;
   try {
-    return paneWorkspaceId(await readPane(id)) ?? inherited;
+    return paneWorkspaceId(await readPane(live)) ?? inherited;
   } catch {
     return inherited;
   }
