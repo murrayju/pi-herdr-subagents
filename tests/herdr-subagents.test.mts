@@ -9,6 +9,7 @@ import {
   active,
   addUsage,
   closePlan,
+  disconnectOutput,
   formatUsage,
   herdrErrorCode,
   isWorkerDir,
@@ -239,7 +240,7 @@ test('plan close for closed, gone, unavailable, busy, and idle workers', () => {
 
   // A worker whose pane died is released without another Herdr call.
   assert.deepEqual(
-    closePlan({ kind: 'pane', ownership: 'gone' }),
+    closePlan({ kind: 'gone', status: 'completed' }),
     { action: 'release', change },
   );
 
@@ -253,25 +254,56 @@ test('plan close for closed, gone, unavailable, busy, and idle workers', () => {
   for (const status of ['starting', 'running', 'blocked'] as const)
     assert.throws(
       () =>
-        closePlan({
-          kind: 'pane',
-          ownership: 'owned',
-          latest: snapshot(status),
-        }),
+        closePlan({ kind: 'pane', latest: snapshot(status) }),
       /Cannot confirm the worker is idle/,
     );
   assert.throws(
-    () => closePlan({ kind: 'pane', ownership: 'owned' }),
+    () => closePlan({ kind: 'pane' }),
     /Cannot confirm the worker is idle/,
   );
 
   // An idle live pane is closed, keeping its last snapshot.
   assert.deepEqual(
-    closePlan({
-      kind: 'pane',
-      ownership: 'owned',
-      latest: snapshot('completed'),
-    }),
+    closePlan({ kind: 'pane', latest: snapshot('completed') }),
     { action: 'stop', change, snapshot: snapshot('completed') },
   );
+});
+
+test('release a gone pane without leaving an active worker counted as running', () => {
+  const base = {
+    output: 'partial output',
+    usage: { tokens: 9, cost: 0.02, input: 4, output: 5 },
+    connected: true,
+    closed: false,
+  };
+  const release = (status: string, worker: object = base) => {
+    const plan = closePlan({ kind: 'gone', status });
+    // A throw narrows the plan even where node types are unavailable.
+    if (plan.action !== 'release')
+      throw new Error(`expected a release plan for ${status}`);
+    return { ...worker, ...plan.change };
+  };
+
+  assert.equal(
+    disconnectOutput,
+    'Cannot reach Pi in this tab. Open the tab to check startup, trust prompts, or errors.',
+  );
+  // An active worker must stop counting as running in the footer, and its
+  // last known output and usage are kept.
+  for (const status of ['starting', 'running', 'blocked'])
+    assert.deepEqual(release(status), {
+      ...base,
+      closed: true,
+      connected: false,
+      status: 'disconnected',
+      output: disconnectOutput,
+    });
+
+  // A settled worker keeps its own status and output, and its usage.
+  for (const status of ['completed', 'failed', 'aborted', 'disconnected'])
+    assert.deepEqual(release(status), {
+      ...base,
+      closed: true,
+      connected: false,
+    });
 });

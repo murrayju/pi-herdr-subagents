@@ -19,6 +19,7 @@ import {
   addUsage,
   busyMessage,
   closePlan,
+  disconnectOutput,
   formatUsage,
   isWorkerDir,
   maxPromptBytes,
@@ -172,8 +173,7 @@ export default function (pi: ExtensionAPI) {
           Date.now() - worker.launchedAt >= startupMs)
       ) {
         change.status = 'disconnected';
-        change.output =
-          'Cannot reach Pi in this tab. Open the tab to check startup, trust prompts, or errors.';
+        change.output = disconnectOutput;
       }
     }
     if (!mutations.has(worker.id)) save(worker, change);
@@ -264,13 +264,12 @@ export default function (pi: ExtensionAPI) {
       worker.pane,
       await paneLookup(worker.pane.pane_id),
     );
-    return closePlan({
-      kind: 'pane',
-      ownership,
-      ...(ownership === 'owned'
-        ? { latest: await workerRequest(worker.dir).catch(() => undefined) }
-        : {}),
-    });
+    return ownership === 'gone'
+      ? closePlan({ kind: 'gone', status: worker.status })
+      : closePlan({
+          kind: 'pane',
+          latest: await workerRequest(worker.dir).catch(() => undefined),
+        });
   }
 
   async function focus(worker: Worker) {

@@ -10,6 +10,8 @@ export const unavailableMessage =
   'This worker tab is not available in the current Herdr session.';
 export const busyMessage =
   'Cannot confirm the worker is idle. Open its tab to inspect or stop it.';
+export const disconnectOutput =
+  'Cannot reach Pi in this tab. Open the tab to check startup, trust prompts, or errors.';
 
 export type WorkerStatus =
   'starting' | 'running' | 'blocked' | 'completed' | 'failed' | 'aborted';
@@ -33,7 +35,12 @@ export type WorkerSnapshot = {
 export type PaneRef = { pane_id: string; terminal_id: string };
 export type PaneLookup = { pane: PaneRef } | { error: unknown };
 export type PaneOwnership = 'owned' | 'gone';
-export type WorkerClosure = { closed: true; connected: false };
+export type WorkerClosure = {
+  closed: true;
+  connected: false;
+  status?: WorkerStatus | 'disconnected';
+  output?: string;
+};
 export type ClosePlan =
   | { action: 'done' }
   | { action: 'release'; change: WorkerClosure }
@@ -77,7 +84,8 @@ const closure: WorkerClosure = { closed: true, connected: false };
 export type CloseState =
   | { kind: 'closed' }
   | { kind: 'unavailable' }
-  | { kind: 'pane'; ownership: PaneOwnership; latest?: WorkerSnapshot };
+  | { kind: 'gone'; status: string }
+  | { kind: 'pane'; latest?: WorkerSnapshot };
 
 /**
  * Decide what close should do. A closed worker is already done, a gone pane is
@@ -89,9 +97,14 @@ export function closePlan(state: CloseState): ClosePlan {
       return { action: 'done' };
     case 'unavailable':
       throw new Error(unavailableMessage);
+    case 'gone':
+      return {
+        action: 'release',
+        change: active(state.status)
+          ? { ...closure, status: 'disconnected', output: disconnectOutput }
+          : closure,
+      };
     case 'pane': {
-      if (state.ownership === 'gone')
-        return { action: 'release', change: closure };
       if (!state.latest || active(state.latest.status))
         throw new Error(busyMessage);
       return { action: 'stop', change: closure, snapshot: state.latest };
