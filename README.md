@@ -39,6 +39,8 @@ Ask Pi to delegate a task in plain language:
 
 A worker defaults to the parent's model, thinking level, and working directory. The worker has its own conversation, **not its own checkout**. Give concurrent writers separate worktrees and pass each worktree as the worker's `cwd`.
 
+A worker tab opens in the workspace that holds the parent pane when you start it, so moving the parent to another workspace moves its future workers too. If Herdr cannot report the parent pane, the extension falls back to the workspace Pi started in.
+
 ### Tool reference
 
 The parent gets one tool, `herdr_subagent`:
