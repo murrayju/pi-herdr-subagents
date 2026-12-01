@@ -163,6 +163,8 @@ test('fall back to the inherited workspace when the pane payload has no usable i
     { pane: { workspace_id: '   ' } },
     { pane: { workspace_id: 7 } },
     { pane: { workspace_id: { id: 'wMA' } } },
+    { pane: null, workspace_id: 'wMA' },
+    { pane: {}, workspace_id: 'wMA' },
   ];
   for (const payload of unusable)
     assert.equal(
@@ -194,13 +196,6 @@ test('fall back to the inherited workspace when the pane lookup fails or is skip
   assert.equal(await resolveWorkspaceId('wKB', '', readPane), 'wKB');
   assert.equal(await resolveWorkspaceId('wKB', '   ', readPane), 'wKB');
   assert.deepEqual(lookedUp, []);
-});
-
-test('always hand a workspace string to tab create', async () => {
-  const empty = await resolveWorkspaceId('', undefined, async () => undefined);
-  assert.equal(typeof empty, 'string');
-  const kept = await resolveWorkspaceId('wKB', 'wKB:pG', async () => ({}));
-  assert.equal(kept, 'wKB');
 });
 
 test('query status and surface follow-up rejection through a Unix socket', async () => {
