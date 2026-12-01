@@ -17,13 +17,20 @@ import { Type } from 'typebox';
 import {
   active,
   addUsage,
+  busyMessage,
+  closePlan,
   formatUsage,
   isWorkerDir,
   maxPromptBytes,
+  paneOwnership,
   shellQuote,
   startupMs,
+  unavailableMessage,
   workerDirKey,
   workerRequest,
+  type ClosePlan,
+  type PaneLookup,
+  type PaneRef,
   type WorkerSnapshot,
 } from './protocol.ts';
 
@@ -98,16 +105,25 @@ export default function (pi: ExtensionAPI) {
     return (stdout.trim() ? JSON.parse(stdout).result : undefined) as T;
   }
 
+  async function paneLookup(paneId: string): Promise<PaneLookup> {
+    try {
+      const result = await herdr<{ pane?: PaneRef }>('pane', 'get', paneId);
+      if (!result?.pane) throw new Error('Herdr returned no pane for it.');
+      return { pane: result.pane };
+    } catch (error) {
+      return { error };
+    }
+  }
+
   async function paneGone(worker: Worker) {
     try {
-      const { pane } = await herdr<{ pane: Pane }>(
-        'pane',
-        'get',
-        worker.pane.pane_id,
+      return (
+        paneOwnership(worker.pane, await paneLookup(worker.pane.pane_id)) ===
+        'gone'
       );
-      return pane.terminal_id !== worker.pane.terminal_id;
-    } catch (error) {
-      return /"code"\s*:\s*"pane_not_found"/.test(String(error));
+    } catch {
+      // An inconclusive lookup is not evidence that the pane is gone.
+      return false;
     }
   }
 
@@ -229,9 +245,7 @@ export default function (pi: ExtensionAPI) {
 
   async function ownedPane(worker: Worker): Promise<Pane> {
     if (worker.server !== serverSocket || worker.closed)
-      throw new Error(
-        'This worker tab is not available in the current Herdr session.',
-      );
+      throw new Error(unavailableMessage);
     const { pane } = await herdr<{ pane: Pane }>(
       'pane',
       'get',
@@ -240,6 +254,23 @@ export default function (pi: ExtensionAPI) {
     if (pane.terminal_id !== worker.pane.terminal_id)
       throw new Error('Herdr no longer has the original worker terminal.');
     return pane;
+  }
+
+  async function closePlanFor(worker: Worker): Promise<ClosePlan> {
+    if (worker.closed) return closePlan({ kind: 'closed' });
+    if (worker.server !== serverSocket)
+      return closePlan({ kind: 'unavailable' });
+    const ownership = paneOwnership(
+      worker.pane,
+      await paneLookup(worker.pane.pane_id),
+    );
+    return closePlan({
+      kind: 'pane',
+      ownership,
+      ...(ownership === 'owned'
+        ? { latest: await workerRequest(worker.dir).catch(() => undefined) }
+        : {}),
+    });
   }
 
   async function focus(worker: Worker) {
@@ -479,7 +510,7 @@ export default function (pi: ExtensionAPI) {
     name: 'herdr_subagent',
     label: 'Herdr subagents',
     description:
-      'Manage independent Pi sessions in named Herdr tabs. Start returns immediately. Wait returns at settle, block, disconnect, or timeout; retry waits, not sends. Completed means Pi finished responding, not that the task passed. Send reuses an idle worker. Close removes only the original inactive worker pane. Work is not isolated from the shared checkout.',
+      'Manage independent Pi sessions in named Herdr tabs. Start returns immediately. Wait returns at settle, block, disconnect, or timeout; retry waits, not sends. Completed means Pi finished responding, not that the task passed. Send reuses an idle worker. Close removes only the original inactive worker pane, and releases a worker whose pane or tab is already gone. Work is not isolated from the shared checkout.',
     promptSnippet:
       'Start, inspect, wait for, or follow up with named Pi subagents in Herdr tabs.',
     parameters: Type.Object({
@@ -592,15 +623,16 @@ export default function (pi: ExtensionAPI) {
             connected: true,
           });
         } else {
-          const pane = await ownedPane(worker);
-          const latest = await workerRequest(worker.dir).catch(() => undefined);
-          if (!latest || active(latest.status))
-            throw new Error(
-              'Cannot confirm the worker is idle. Open its tab to inspect or stop it.',
-            );
-          await herdr('pane', 'close', pane.pane_id);
-          save(worker, { ...latest, closed: true, connected: false });
-          await rm(worker.dir, { recursive: true, force: true });
+          const plan = await closePlanFor(worker);
+          if (plan.action === 'stop')
+            await herdr('pane', 'close', worker.pane.pane_id);
+          if (plan.action !== 'done') {
+            save(worker, {
+              ...(plan.action === 'stop' ? plan.snapshot : {}),
+              ...plan.change,
+            });
+            await rm(worker.dir, { recursive: true, force: true });
+          }
         }
         return reply(publicWorker(getWorker()));
       } finally {

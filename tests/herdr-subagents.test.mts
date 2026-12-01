@@ -8,8 +8,12 @@ import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import {
   active,
   addUsage,
+  closePlan,
   formatUsage,
+  herdrErrorCode,
   isWorkerDir,
+  paneNotFound,
+  paneOwnership,
   sessionUsage,
   settledResult,
   shellQuote,
@@ -183,4 +187,91 @@ test('read settled and busy snapshots for the close idle check', async () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('classify a Herdr pane as gone only when Herdr says so', () => {
+  const pane = { pane_id: 'wB:p7', terminal_id: 'term_original' };
+  const notFound = new Error(
+    '{"error":{"code":"pane_not_found","message":"pane wB:p7 not found"},"id":"cli:pane:get"}',
+  );
+  // Herdr no longer has the pane: the worker can be released.
+  assert.equal(paneOwnership(pane, { error: notFound }), 'gone');
+  // Herdr reused the pane for another terminal: the worker is gone too.
+  assert.equal(
+    paneOwnership(pane, { pane: { ...pane, terminal_id: 'term_reused' } }),
+    'gone',
+  );
+  // The recorded terminal still owns the pane.
+  assert.equal(paneOwnership(pane, { pane }), 'owned');
+
+  assert.equal(herdrErrorCode(notFound), 'pane_not_found');
+  assert.equal(paneNotFound(notFound), true);
+  assert.equal(paneNotFound('plain failure'), false);
+  assert.equal(paneNotFound(undefined), false);
+
+  // Every other Herdr or IPC failure must reach the caller unchanged.
+  const otherCode = new Error(
+    '{"error":{"code":"pane_busy","message":"pane is busy"},"id":"cli:pane:close"}',
+  );
+  const socketError = Object.assign(new Error('connect ENOENT'), {
+    code: 'ENOENT',
+  });
+  const malformed = new Error('Herdr returned no pane for it.');
+  for (const failure of [otherCode, socketError, malformed]) {
+    assert.equal(paneNotFound(failure), false);
+    assert.throws(
+      () => paneOwnership(pane, { error: failure }),
+      (error) => error === failure,
+    );
+  }
+});
+
+test('plan close for closed, gone, unavailable, busy, and idle workers', () => {
+  const snapshot = (status: WorkerSnapshot['status']): WorkerSnapshot => ({
+    status,
+    output: `${status} output`,
+    usage: { tokens: 3, cost: 0.01 },
+  });
+  const change = { closed: true, connected: false };
+
+  // Close is idempotent: a closed worker is returned untouched.
+  assert.deepEqual(closePlan({ kind: 'closed' }), { action: 'done' });
+
+  // A worker whose pane died is released without another Herdr call.
+  assert.deepEqual(
+    closePlan({ kind: 'pane', ownership: 'gone' }),
+    { action: 'release', change },
+  );
+
+  // A worker from another Herdr session still cannot be closed.
+  assert.throws(
+    () => closePlan({ kind: 'unavailable' }),
+    /not available in the current Herdr session/,
+  );
+
+  // A live pane must prove it is idle before close touches it.
+  for (const status of ['starting', 'running', 'blocked'] as const)
+    assert.throws(
+      () =>
+        closePlan({
+          kind: 'pane',
+          ownership: 'owned',
+          latest: snapshot(status),
+        }),
+      /Cannot confirm the worker is idle/,
+    );
+  assert.throws(
+    () => closePlan({ kind: 'pane', ownership: 'owned' }),
+    /Cannot confirm the worker is idle/,
+  );
+
+  // An idle live pane is closed, keeping its last snapshot.
+  assert.deepEqual(
+    closePlan({
+      kind: 'pane',
+      ownership: 'owned',
+      latest: snapshot('completed'),
+    }),
+    { action: 'stop', change, snapshot: snapshot('completed') },
+  );
 });
