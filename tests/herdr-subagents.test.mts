@@ -241,15 +241,6 @@ test('classify a Herdr pane as gone only when Herdr says so', () => {
   // Extra text does not make a truncated envelope complete.
   assert.equal(herdrErrorCode(`warn\n{"error":{"code":"pane_not_found"`), undefined);
 
-  // A wrapper warning line must reveal the envelope, not hide it.
-  const envelope = '{"error":{"code":"pane_not_found","id":"cli:pane:get"}}';
-  for (const text of [`mise WARN deprecated\n${envelope}`, `${envelope}\nnote`]) {
-    assert.equal(herdrErrorCode(text), 'pane_not_found');
-    assert.equal(paneNotFound(new Error(text)), true);
-  }
-  // Extra text does not make a truncated envelope complete.
-  assert.equal(herdrErrorCode(`warn\n{"error":{"code":"pane_not_found"`), undefined);
-
   // A malformed pane payload is inconclusive: never evidence of a dead pane.
   assert.deepEqual(paneRef({ ...pane }), pane);
   for (const malformed of [
