@@ -47,7 +47,8 @@ export type WorkerClosure = {
 };
 export type ClosePlan =
   | { action: 'done' }
-  | { action: 'release' | 'stop'; change: WorkerClosure };
+  | { action: 'release'; change: WorkerClosure }
+  | { action: 'stop'; change: WorkerClosure; pane: PaneRef };
 
 export const active = (status: string) =>
   status === 'starting' || status === 'running' || status === 'blocked';
@@ -180,7 +181,7 @@ export type CloseState =
   | { kind: 'closed' }
   | { kind: 'unavailable' }
   | { kind: 'gone'; status: string; output: string }
-  | { kind: 'pane'; latest: WorkerSnapshot }
+  | { kind: 'pane'; latest: WorkerSnapshot; pane: PaneRef }
   | { kind: 'silent' };
 
 /**
@@ -200,7 +201,11 @@ export function closePlan(state: CloseState): ClosePlan {
       };
     case 'pane':
       if (active(state.latest.status)) throw new Error(busyMessage);
-      return { action: 'stop', change: { ...state.latest, ...closure } };
+      return {
+        action: 'stop',
+        change: { ...state.latest, ...closure },
+        pane: state.pane,
+      };
     case 'silent':
       // Pi did not answer and the pane is still ours: it must prove it is idle.
       throw new Error(busyMessage);

@@ -347,6 +347,7 @@ test('plan close for closed, gone, unavailable, busy, and idle workers', () => {
     usage: { tokens: 3, cost: 0.01 },
   });
   const change = { closed: true, connected: false };
+  const pane = { pane_id: 'wB:p7', terminal_id: 'term_1' };
 
   // Close is idempotent: a closed worker is returned untouched.
   assert.deepEqual(closePlan({ kind: 'closed' }), { action: 'done' });
@@ -367,7 +368,7 @@ test('plan close for closed, gone, unavailable, busy, and idle workers', () => {
   // socket check followed by a still-owned pane refuses the same way.
   for (const status of ['starting', 'running', 'blocked'] as const)
     assert.throws(
-      () => closePlan({ kind: 'pane', latest: snapshot(status) }),
+      () => closePlan({ kind: 'pane', latest: snapshot(status), pane }),
       /Cannot confirm the worker is idle/,
     );
   assert.throws(
@@ -375,11 +376,16 @@ test('plan close for closed, gone, unavailable, busy, and idle workers', () => {
     /Cannot confirm the worker is idle/,
   );
 
-  // An idle live pane is closed, keeping its last snapshot.
-  assert.deepEqual(closePlan({ kind: 'pane', latest: snapshot('completed') }), {
-    action: 'stop',
-    change: { ...snapshot('completed'), ...change },
-  });
+  // An idle live pane is closed, keeping its last snapshot, and the plan
+  // carries the verified pane so a stop can only close the pane it checked.
+  assert.deepEqual(
+    closePlan({ kind: 'pane', latest: snapshot('completed'), pane }),
+    {
+      action: 'stop',
+      change: { ...snapshot('completed'), ...change },
+      pane,
+    },
+  );
 });
 
 test('release a gone worker, keeping its saved output and usage', () => {
