@@ -6,6 +6,12 @@ import { join } from 'node:path';
 export const workerDirKey = 'PI_HERDR_SUBAGENT_DIR';
 export const maxPromptBytes = 48 * 1024;
 export const startupMs = 60_000;
+export const unavailableMessage =
+  'This worker tab is not available in the current Herdr session.';
+const busyMessage =
+  'Cannot confirm the worker is idle. Open its tab to inspect or stop it.';
+export const disconnectOutput =
+  'Cannot reach Pi in this tab. Open the tab to check startup, trust prompts, or errors.';
 
 export type WorkerStatus =
   'starting' | 'running' | 'blocked' | 'completed' | 'failed' | 'aborted';
@@ -26,6 +32,24 @@ export type WorkerSnapshot = {
   usage: Usage;
 };
 
+export type PaneRef = { pane_id: string; terminal_id: string };
+export type PaneLookup = { pane: unknown } | { error: unknown };
+export type PaneOwnership =
+  | { state: 'owned'; pane: PaneRef }
+  | { state: 'gone' };
+export type WorkerClosure = {
+  closed: true;
+  connected: false;
+  status?: WorkerStatus | 'disconnected';
+  output?: string;
+  usage?: Usage;
+  sessionFile?: string;
+};
+export type ClosePlan =
+  | { action: 'done' }
+  | { action: 'release'; change: WorkerClosure }
+  | { action: 'stop'; change: WorkerClosure; pane: PaneRef };
+
 export const active = (status: string) =>
   status === 'starting' || status === 'running' || status === 'blocked';
 export const isWorkerDir = (dir: string) =>
@@ -33,6 +57,160 @@ export const isWorkerDir = (dir: string) =>
 export const socketPath = (dir: string) => join(dir, 'worker.sock');
 export const shellQuote = (value: string) =>
   `'${value.replaceAll("'", "'\\''")}'`;
+
+/**
+ * The `code` of the Herdr error envelope, which the CLI writes to stderr and
+ * `herdr()` carries in the Error message. Any line may carry the envelope, so a
+ * wrapper warning line reveals rather than hides it; only a complete envelope
+ * with a string `error.code` counts, so nested codes and truncated JSON do not.
+ */
+export function herdrErrorCode(error: unknown): string | undefined {
+  const message = (error as { message?: unknown } | null)?.message;
+  const text =
+    typeof message === 'string'
+      ? message
+      : typeof error === 'string'
+        ? error
+        : String(error);
+  for (const line of text.split('\n').reverse()) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line.trim());
+    } catch {
+      continue;
+    }
+    const code = (parsed as { error?: { code?: unknown } } | null)?.error?.code;
+    if (typeof code === 'string' && code) return code;
+  }
+  return undefined;
+}
+
+/** True only when Herdr says the pane does not exist any more. */
+export const paneNotFound = (error: unknown) =>
+  herdrErrorCode(error) === 'pane_not_found';
+
+const id = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
+
+/**
+ * A pane reference is only usable when it names both the pane and its terminal.
+ * Anything else is inconclusive, never evidence that a pane is gone, so this
+ * throws instead of returning a partial reference.
+ */
+export function paneRef(value: unknown, source = 'Herdr'): PaneRef {
+  const pane = value as Partial<PaneRef> | undefined;
+  const paneId = id(pane?.pane_id);
+  const terminalId = id(pane?.terminal_id);
+  if (!paneId || !terminalId)
+    throw new Error(`Incomplete pane from ${source}.`);
+  return { pane_id: paneId, terminal_id: terminalId };
+}
+
+/**
+ * Decide whether the recorded pane still belongs to the worker. The terminal
+ * decides: a move may change the pane ID but not the terminal, and the live
+ * reference is handed back so callers address the pane Herdr knows now. A pane
+ * Herdr no longer knows, or one whose terminal was replaced, is gone; every
+ * other lookup failure, including an unusable recorded or returned pane, is
+ * rethrown so close cannot hide it.
+ */
+export function paneOwnership(
+  recorded: PaneRef,
+  lookup: PaneLookup,
+): PaneOwnership {
+  // A corrupt snapshot stays inconclusive whatever Herdr answered for its ID.
+  const mine = paneRef(recorded, 'the saved worker');
+  if ('pane' in lookup) {
+    const found = paneRef(lookup.pane);
+    return found.terminal_id === mine.terminal_id
+      ? { state: 'owned', pane: found }
+      : { state: 'gone' };
+  }
+  if (paneNotFound(lookup.error)) return { state: 'gone' };
+  throw lookup.error;
+}
+
+/**
+ * Resolve the saved worker pane through Herdr. The saved reference is validated
+ * and trimmed first, because Herdr does not trim: `pane get ' wB:p7 '` answers
+ * pane_not_found for a live `wB:p7`. The normalized reference is used for both
+ * the lookup and the terminal comparison.
+ */
+export async function savedPaneOwnership(
+  saved: PaneRef,
+  lookup: (paneId: string) => Promise<PaneLookup>,
+): Promise<PaneOwnership> {
+  const recorded = paneRef(saved, 'the saved worker');
+  return paneOwnership(recorded, await lookup(recorded.pane_id));
+}
+
+/**
+ * Complete a close. The worker directory is removed before the closure is
+ * recorded, so a failed removal leaves the worker closable instead of reporting
+ * a success that cleaned nothing up.
+ */
+export async function finishClose(
+  change: WorkerClosure,
+  remove: () => Promise<unknown>,
+  save: (change: WorkerClosure) => void,
+): Promise<void> {
+  await remove();
+  save(change);
+}
+
+const closure: WorkerClosure = { closed: true, connected: false };
+
+/**
+ * What a worker that lost its pane or socket records: it is disconnected, and
+ * its last known output is kept. The explanation only fills an empty output, so
+ * a saved launch error or last turn text is never replaced.
+ */
+export function disconnectChange(output: string): {
+  status: 'disconnected';
+  output?: string;
+} {
+  return {
+    status: 'disconnected',
+    ...(output ? {} : { output: disconnectOutput }),
+  };
+}
+
+const releaseChange = (status: string, output: string): WorkerClosure =>
+  active(status) ? { ...closure, ...disconnectChange(output) } : closure;
+
+export type CloseState =
+  | { kind: 'closed' }
+  | { kind: 'unavailable' }
+  | { kind: 'gone'; status: string; output: string }
+  | { kind: 'pane'; latest: WorkerSnapshot; pane: PaneRef }
+  | { kind: 'silent' };
+
+/**
+ * Decide what close should do. A closed worker is already done, a gone pane is
+ * released without touching Herdr, and a live pane must prove it is idle first.
+ */
+export function closePlan(state: CloseState): ClosePlan {
+  switch (state.kind) {
+    case 'closed':
+      return { action: 'done' };
+    case 'unavailable':
+      throw new Error(unavailableMessage);
+    case 'gone':
+      return {
+        action: 'release',
+        change: releaseChange(state.status, state.output),
+      };
+    case 'pane':
+      if (active(state.latest.status)) throw new Error(busyMessage);
+      return {
+        action: 'stop',
+        change: { ...state.latest, ...closure },
+        pane: state.pane,
+      };
+    case 'silent':
+      // Pi did not answer and the pane is still ours: it must prove it is idle.
+      throw new Error(busyMessage);
+  }
+}
 
 export function addUsage(total: Usage, usage: Usage) {
   total.tokens += usage.tokens;

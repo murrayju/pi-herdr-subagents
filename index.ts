@@ -17,13 +17,21 @@ import { Type } from 'typebox';
 import {
   active,
   addUsage,
+  closePlan,
+  disconnectChange,
+  finishClose,
   formatUsage,
   isWorkerDir,
   maxPromptBytes,
+  paneNotFound,
+  savedPaneOwnership,
   shellQuote,
   startupMs,
+  unavailableMessage,
   workerDirKey,
   workerRequest,
+  type ClosePlan,
+  type PaneLookup,
   type WorkerSnapshot,
 } from './protocol.ts';
 
@@ -98,18 +106,24 @@ export default function (pi: ExtensionAPI) {
     return (stdout.trim() ? JSON.parse(stdout).result : undefined) as T;
   }
 
-  async function paneGone(worker: Worker) {
+  async function paneLookup(paneId: string): Promise<PaneLookup> {
     try {
-      const { pane } = await herdr<{ pane: Pane }>(
-        'pane',
-        'get',
-        worker.pane.pane_id,
-      );
-      return pane.terminal_id !== worker.pane.terminal_id;
+      const result = await herdr<{ pane?: unknown }>('pane', 'get', paneId);
+      return { pane: result?.pane };
     } catch (error) {
-      return /"code"\s*:\s*"pane_not_found"/.test(String(error));
+      return { error };
     }
   }
+
+  const ownershipOf = (worker: Worker) =>
+    savedPaneOwnership(worker.pane, paneLookup);
+
+  /** Definitive evidence that the pane is gone; an inconclusive read is not. */
+  const paneGone = (worker: Worker) =>
+    ownershipOf(worker).then(
+      (ownership) => ownership.state === 'gone',
+      () => false,
+    );
 
   function updateFooter() {
     const list = [...workers.values()];
@@ -146,19 +160,16 @@ export default function (pi: ExtensionAPI) {
     try {
       change = { ...(await workerRequest(worker.dir)), connected: true };
     } catch {
-      change = { connected: false };
       const gone = active(worker.status) && (await paneGone(worker));
       if (gone) await rm(worker.dir, { recursive: true, force: true });
-      if (
+      const lost =
         active(worker.status) &&
         (worker.connected ||
           gone ||
-          Date.now() - worker.launchedAt >= startupMs)
-      ) {
-        change.status = 'disconnected';
-        change.output =
-          'Cannot reach Pi in this tab. Open the tab to check startup, trust prompts, or errors.';
-      }
+          Date.now() - worker.launchedAt >= startupMs);
+      change = lost
+        ? { connected: false, ...disconnectChange(worker.output) }
+        : { connected: false };
     }
     if (!mutations.has(worker.id)) save(worker, change);
   }
@@ -229,9 +240,7 @@ export default function (pi: ExtensionAPI) {
 
   async function ownedPane(worker: Worker): Promise<Pane> {
     if (worker.server !== serverSocket || worker.closed)
-      throw new Error(
-        'This worker tab is not available in the current Herdr session.',
-      );
+      throw new Error(unavailableMessage);
     const { pane } = await herdr<{ pane: Pane }>(
       'pane',
       'get',
@@ -240,6 +249,22 @@ export default function (pi: ExtensionAPI) {
     if (pane.terminal_id !== worker.pane.terminal_id)
       throw new Error('Herdr no longer has the original worker terminal.');
     return pane;
+  }
+
+  async function closePlanFor(worker: Worker): Promise<ClosePlan> {
+    if (worker.closed) return closePlan({ kind: 'closed' });
+    if (worker.server !== serverSocket)
+      return closePlan({ kind: 'unavailable' });
+    const { status, output } = worker;
+    const owned = await ownershipOf(worker);
+    if (owned.state === 'gone')
+      return closePlan({ kind: 'gone', status, output });
+    const latest = await workerRequest(worker.dir).catch(() => undefined);
+    if (latest) return closePlan({ kind: 'pane', latest, pane: owned.pane });
+    // Pi not answering may mean the pane died since the lookup.
+    return (await ownershipOf(worker)).state === 'gone'
+      ? closePlan({ kind: 'gone', status, output })
+      : closePlan({ kind: 'silent' });
   }
 
   async function focus(worker: Worker) {
@@ -479,7 +504,7 @@ export default function (pi: ExtensionAPI) {
     name: 'herdr_subagent',
     label: 'Herdr subagents',
     description:
-      'Manage independent Pi sessions in named Herdr tabs. Start returns immediately. Wait returns at settle, block, disconnect, or timeout; retry waits, not sends. Completed means Pi finished responding, not that the task passed. Send reuses an idle worker. Close removes only the original inactive worker pane. Work is not isolated from the shared checkout.',
+      'Manage independent Pi sessions in named Herdr tabs. Start returns immediately. Wait returns at settle, block, disconnect, or timeout; retry waits, not sends. Completed means Pi finished responding, not that the task passed. Send reuses an idle worker. Close removes only the original inactive worker pane, and releases a worker whose pane or tab is already gone. Work is not isolated from the shared checkout.',
     promptSnippet:
       'Start, inspect, wait for, or follow up with named Pi subagents in Herdr tabs.',
     parameters: Type.Object({
@@ -592,15 +617,22 @@ export default function (pi: ExtensionAPI) {
             connected: true,
           });
         } else {
-          const pane = await ownedPane(worker);
-          const latest = await workerRequest(worker.dir).catch(() => undefined);
-          if (!latest || active(latest.status))
-            throw new Error(
-              'Cannot confirm the worker is idle. Open its tab to inspect or stop it.',
+          const plan = await closePlanFor(worker);
+          if (plan.action === 'stop') {
+            try {
+              // Close the pane Herdr reports now: a move changes its ID.
+              await herdr('pane', 'close', plan.pane.pane_id);
+            } catch (error) {
+              // The pane can disappear after the idle check; that is a release.
+              if (!paneNotFound(error)) throw error;
+            }
+          }
+          if (plan.action !== 'done')
+            await finishClose(
+              plan.change,
+              () => rm(worker.dir, { recursive: true, force: true }),
+              (change) => save(worker, change),
             );
-          await herdr('pane', 'close', pane.pane_id);
-          save(worker, { ...latest, closed: true, connected: false });
-          await rm(worker.dir, { recursive: true, force: true });
         }
         return reply(publicWorker(getWorker()));
       } finally {
