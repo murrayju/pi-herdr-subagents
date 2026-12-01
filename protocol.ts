@@ -231,9 +231,11 @@ export function paneWorkspaceId(payload: unknown): string | undefined {
 /**
  * Resolve the workspace that currently holds the caller pane. Herdr's inherited
  * caller context is a snapshot, so after a `pane move` the env value points at
- * the old workspace while `pane get` still resolves the moved pane. The pane id
- * is absent before Herdr 0.9.5, and the CLI can fail, so the inherited value is
- * the fallback: `tab create --workspace` must always receive a name.
+ * the old workspace while `pane get` still resolves the moved pane. Herdr sets
+ * HERDR_PANE_ID when it injects the caller context, but it can be absent (a pane
+ * not managed by Herdr, or an older build), and the CLI can fail, so the
+ * inherited value is the fallback: `tab create --workspace` must always receive
+ * a name.
  */
 export async function resolveWorkspaceId(
   inherited: string,
