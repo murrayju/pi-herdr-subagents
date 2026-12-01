@@ -205,14 +205,25 @@ test('classify a Herdr pane as gone only when Herdr says so', () => {
     '{"error":{"code":"pane_not_found","message":"pane wB:p7 not found"},"id":"cli:pane:get"}',
   );
   // Herdr no longer has the pane: the worker can be released.
-  assert.equal(paneOwnership(pane, { error: notFound }), 'gone');
+  assert.deepEqual(paneOwnership(pane, { error: notFound }), { state: 'gone' });
   // Herdr reused the pane for another terminal: the worker is gone too.
-  assert.equal(
+  assert.deepEqual(
     paneOwnership(pane, { pane: { ...pane, terminal_id: 'term_reused' } }),
-    'gone',
+    { state: 'gone' },
   );
-  // The recorded terminal still owns the pane.
-  assert.equal(paneOwnership(pane, { pane }), 'owned');
+  // The recorded terminal still owns the pane, and the live reference comes
+  // back so close can address the pane Herdr knows now.
+  assert.deepEqual(paneOwnership(pane, { pane }), { state: 'owned', pane });
+  assert.deepEqual(
+    paneOwnership(
+      { pane_id: 'wA:p1', terminal_id: 'term_original' },
+      { pane: { pane_id: 'wB:p9', terminal_id: 'term_original' } },
+    ),
+    {
+      state: 'owned',
+      pane: { pane_id: 'wB:p9', terminal_id: 'term_original' },
+    },
+  );
 
   assert.equal(herdrErrorCode(notFound), 'pane_not_found');
   assert.equal(paneNotFound(notFound), true);
@@ -292,19 +303,22 @@ test('classify a Herdr pane as gone only when Herdr says so', () => {
 
   // Whitespace is trimmed and a moved pane ID is not a mismatch: only the
   // terminal decides.
-  assert.equal(
+  assert.deepEqual(
     paneOwnership(
       { pane_id: ' wB:p7 ', terminal_id: ' term_original ' },
       { pane: { pane_id: 'wB:p9', terminal_id: 'term_original' } },
     ),
-    'owned',
+    {
+      state: 'owned',
+      pane: { pane_id: 'wB:p9', terminal_id: 'term_original' },
+    },
   );
-  assert.equal(
+  assert.deepEqual(
     paneOwnership(
       { pane_id: 'wB:p7', terminal_id: ' term_original ' },
       { pane: { pane_id: 'wB:p7', terminal_id: 'term_other ' } },
     ),
-    'gone',
+    { state: 'gone' },
   );
 
   // Every other Herdr or IPC failure must reach the caller unchanged.

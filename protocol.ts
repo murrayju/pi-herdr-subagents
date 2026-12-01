@@ -34,7 +34,9 @@ export type WorkerSnapshot = {
 
 export type PaneRef = { pane_id: string; terminal_id: string };
 export type PaneLookup = { pane: unknown } | { error: unknown };
-export type PaneOwnership = 'owned' | 'gone';
+export type PaneOwnership =
+  | { state: 'owned'; pane: PaneRef }
+  | { state: 'gone' };
 export type WorkerClosure = {
   closed: true;
   connected: false;
@@ -104,10 +106,11 @@ export function paneRef(value: unknown, source = 'Herdr'): PaneRef {
 
 /**
  * Decide whether the recorded pane still belongs to the worker. The terminal
- * decides: a move may change the pane ID but not the terminal. A pane Herdr no
- * longer knows, or one whose terminal was replaced, is gone; every other lookup
- * failure, including an unusable recorded or returned pane, is rethrown so
- * close cannot hide it.
+ * decides: a move may change the pane ID but not the terminal, and the live
+ * reference is handed back so callers address the pane Herdr knows now. A pane
+ * Herdr no longer knows, or one whose terminal was replaced, is gone; every
+ * other lookup failure, including an unusable recorded or returned pane, is
+ * rethrown so close cannot hide it.
  */
 export function paneOwnership(
   recorded: PaneRef,
@@ -117,9 +120,11 @@ export function paneOwnership(
   const mine = paneRef(recorded, 'the saved worker');
   if ('pane' in lookup) {
     const found = paneRef(lookup.pane);
-    return found.terminal_id === mine.terminal_id ? 'owned' : 'gone';
+    return found.terminal_id === mine.terminal_id
+      ? { state: 'owned', pane: found }
+      : { state: 'gone' };
   }
-  if (paneNotFound(lookup.error)) return 'gone';
+  if (paneNotFound(lookup.error)) return { state: 'gone' };
   throw lookup.error;
 }
 

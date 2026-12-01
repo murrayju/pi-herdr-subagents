@@ -31,6 +31,7 @@ import {
   workerRequest,
   type ClosePlan,
   type PaneLookup,
+  type PaneRef,
   type WorkerSnapshot,
 } from './protocol.ts';
 
@@ -120,7 +121,7 @@ export default function (pi: ExtensionAPI) {
   /** Definitive evidence that the pane is gone; an inconclusive read is not. */
   const paneGone = (worker: Worker) =>
     ownershipOf(worker).then(
-      (ownership) => ownership === 'gone',
+      (ownership) => ownership.state === 'gone',
       () => false,
     );
 
@@ -250,19 +251,22 @@ export default function (pi: ExtensionAPI) {
     return pane;
   }
 
-  async function closePlanFor(worker: Worker): Promise<ClosePlan> {
-    if (worker.closed) return closePlan({ kind: 'closed' });
+  async function closePlanFor(
+    worker: Worker,
+  ): Promise<{ plan: ClosePlan; pane?: PaneRef }> {
+    if (worker.closed) return { plan: closePlan({ kind: 'closed' }) };
     if (worker.server !== serverSocket)
-      return closePlan({ kind: 'unavailable' });
+      return { plan: closePlan({ kind: 'unavailable' }) };
     const { status, output } = worker;
-    if ((await ownershipOf(worker)) === 'gone')
-      return closePlan({ kind: 'gone', status, output });
+    const owned = await ownershipOf(worker);
+    if (owned.state === 'gone')
+      return { plan: closePlan({ kind: 'gone', status, output }) };
     const latest = await workerRequest(worker.dir).catch(() => undefined);
-    if (latest) return closePlan({ kind: 'pane', latest });
+    if (latest) return { plan: closePlan({ kind: 'pane', latest }), pane: owned.pane };
     // Pi not answering may mean the pane died since the lookup.
-    return (await ownershipOf(worker)) === 'gone'
-      ? closePlan({ kind: 'gone', status, output })
-      : closePlan({ kind: 'silent' });
+    return (await ownershipOf(worker)).state === 'gone'
+      ? { plan: closePlan({ kind: 'gone', status, output }) }
+      : { plan: closePlan({ kind: 'silent' }) };
   }
 
   async function focus(worker: Worker) {
@@ -615,10 +619,11 @@ export default function (pi: ExtensionAPI) {
             connected: true,
           });
         } else {
-          const plan = await closePlanFor(worker);
-          if (plan.action === 'stop') {
+          const { plan, pane } = await closePlanFor(worker);
+          if (plan.action === 'stop' && pane) {
             try {
-              await herdr('pane', 'close', worker.pane.pane_id);
+              // Close the pane Herdr reports now: a move changes its ID.
+              await herdr('pane', 'close', pane.pane_id);
             } catch (error) {
               // The pane can disappear after the idle check; that is a release.
               if (!paneNotFound(error)) throw error;
