@@ -212,6 +212,43 @@ export function closePlan(state: CloseState): ClosePlan {
   }
 }
 
+const usableId = (value: unknown) =>
+  typeof value === 'string' && value.trim() ? value.trim() : undefined;
+
+/**
+ * Read the workspace id out of a `herdr pane get` payload. Herdr answers with
+ * `{ pane: { workspace_id }, type: 'pane_info' }`, but accept the bare pane too
+ * and return undefined for any missing or malformed value.
+ */
+export function paneWorkspaceId(payload: unknown): string | undefined {
+  if (!payload || typeof payload !== 'object') return undefined;
+  const candidate =
+    'pane' in payload ? (payload as { pane?: unknown }).pane : payload;
+  if (!candidate || typeof candidate !== 'object') return undefined;
+  return usableId((candidate as { workspace_id?: unknown }).workspace_id);
+}
+
+/**
+ * Resolve the workspace that currently holds the caller pane. Herdr's inherited
+ * caller context is a snapshot, so after a `pane move` the env value points at
+ * the old workspace while `pane get` still resolves the moved pane. The pane id
+ * is absent before Herdr 0.9.5, and the CLI can fail, so the inherited value is
+ * the fallback: `tab create --workspace` must always receive a name.
+ */
+export async function resolveWorkspaceId(
+  inherited: string,
+  paneId: string | undefined,
+  readPane: (paneId: string) => Promise<unknown>,
+): Promise<string> {
+  const id = usableId(paneId);
+  if (!id) return inherited;
+  try {
+    return paneWorkspaceId(await readPane(id)) ?? inherited;
+  } catch {
+    return inherited;
+  }
+}
+
 export function addUsage(total: Usage, usage: Usage) {
   total.tokens += usage.tokens;
   total.cost += usage.cost;

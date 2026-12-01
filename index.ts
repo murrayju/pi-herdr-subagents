@@ -24,6 +24,7 @@ import {
   isWorkerDir,
   maxPromptBytes,
   paneNotFound,
+  resolveWorkspaceId,
   savedPaneOwnership,
   shellQuote,
   startupMs,
@@ -39,6 +40,9 @@ const cardType = 'herdr-subagent';
 const snapshotType = 'herdr-subagent-snapshot';
 const workerExtension = fileURLToPath(new URL('./worker.ts', import.meta.url));
 const serverSocket = process.env.HERDR_SOCKET_PATH;
+// Herdr's inherited caller context is a snapshot: a parent pane moved to
+// another workspace keeps the old value, so resolve the live workspace at
+// launch and use this only as a fallback.
 const workspace = process.env.HERDR_WORKSPACE_ID;
 
 type Pane = { pane_id: string; tab_id: string; terminal_id: string };
@@ -406,6 +410,11 @@ export default function (pi: ExtensionAPI) {
     const cwd = resolve(ctx.cwd, params.cwd ?? '.');
     if (!(await stat(cwd)).isDirectory())
       throw new Error(`Not a directory: ${cwd}`);
+    const targetWorkspace = await resolveWorkspaceId(
+      workspace!,
+      process.env.HERDR_PANE_ID,
+      (paneId) => herdr('pane', 'get', paneId),
+    );
     const dir = await mkdtemp('/tmp/pi-subagent-');
     const id = basename(dir).slice('pi-subagent-'.length);
     const runner = join(dir, 'launch.sh');
@@ -438,7 +447,7 @@ export default function (pi: ExtensionAPI) {
         'tab',
         'create',
         '--workspace',
-        workspace!,
+        targetWorkspace,
         '--cwd',
         cwd,
         '--label',
