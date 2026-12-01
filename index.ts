@@ -22,6 +22,7 @@ import {
   formatUsage,
   isWorkerDir,
   maxPromptBytes,
+  paneNotFound,
   paneOwnership,
   paneRef,
   shellQuote,
@@ -625,8 +626,14 @@ export default function (pi: ExtensionAPI) {
           });
         } else {
           const plan = await closePlanFor(worker);
-          if (plan.action === 'stop')
-            await herdr('pane', 'close', worker.pane.pane_id);
+          if (plan.action === 'stop') {
+            try {
+              await herdr('pane', 'close', worker.pane.pane_id);
+            } catch (error) {
+              // The pane can disappear after the idle check; that is a release.
+              if (!paneNotFound(error)) throw error;
+            }
+          }
           if (plan.action !== 'done') {
             save(worker, plan.change);
             await rm(worker.dir, { recursive: true, force: true });
