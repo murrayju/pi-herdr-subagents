@@ -19,6 +19,7 @@ import {
   addUsage,
   closePlan,
   disconnectChange,
+  finishClose,
   formatUsage,
   isWorkerDir,
   maxPromptBytes,
@@ -629,10 +630,12 @@ export default function (pi: ExtensionAPI) {
               if (!paneNotFound(error)) throw error;
             }
           }
-          if (plan.action !== 'done') {
-            save(worker, plan.change);
-            await rm(worker.dir, { recursive: true, force: true });
-          }
+          if (plan.action !== 'done')
+            await finishClose(
+              plan.change,
+              () => rm(worker.dir, { recursive: true, force: true }),
+              (change) => save(worker, change),
+            );
         }
         return reply(publicWorker(getWorker()));
       } finally {

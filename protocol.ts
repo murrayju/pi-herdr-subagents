@@ -142,6 +142,20 @@ export async function savedPaneOwnership(
   return paneOwnership(recorded, await lookup(recorded.pane_id));
 }
 
+/**
+ * Complete a close. The worker directory is removed before the closure is
+ * recorded, so a failed removal leaves the worker closable instead of reporting
+ * a success that cleaned nothing up.
+ */
+export async function finishClose(
+  change: WorkerClosure,
+  remove: () => Promise<unknown>,
+  save: (change: WorkerClosure) => void,
+): Promise<void> {
+  await remove();
+  save(change);
+}
+
 const closure: WorkerClosure = { closed: true, connected: false };
 
 /**

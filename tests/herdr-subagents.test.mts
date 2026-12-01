@@ -11,6 +11,7 @@ import {
   closePlan,
   disconnectChange,
   disconnectOutput,
+  finishClose,
   formatUsage,
   herdrErrorCode,
   isWorkerDir,
@@ -491,4 +492,40 @@ test('normalize the saved pane id before Herdr is asked', async () => {
     ),
     { state: 'gone' },
   );
+});
+
+test('clean up before recording a close, so a failed removal stays retryable', async () => {
+  const change = { closed: true as const, connected: false as const };
+
+  const order: string[] = [];
+  await finishClose(
+    change,
+    async () => {
+      order.push('remove');
+    },
+    (recorded) => {
+      order.push('save');
+      assert.deepEqual(recorded, change);
+    },
+  );
+  assert.deepEqual(order, ['remove', 'save']);
+
+  // A failed removal records nothing, so a retry can still finish the job.
+  const failed: string[] = [];
+  await assert.rejects(
+    finishClose(
+      change,
+      async () => {
+        failed.push('remove');
+        throw Object.assign(new Error('EACCES: permission denied'), {
+          code: 'EACCES',
+        });
+      },
+      () => {
+        failed.push('save');
+      },
+    ),
+    /EACCES/,
+  );
+  assert.deepEqual(failed, ['remove']);
 });
