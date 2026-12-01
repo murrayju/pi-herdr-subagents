@@ -119,8 +119,9 @@ export function paneOwnership(
   recorded: PaneRef,
   lookup: PaneLookup,
 ): PaneOwnership {
+  // A corrupt snapshot stays inconclusive whatever Herdr answered for its ID.
+  const mine = paneRef(recorded, 'the saved worker');
   if ('pane' in lookup) {
-    const mine = paneRef(recorded, 'the saved worker');
     const found = paneRef(lookup.pane);
     return found.terminal_id === mine.terminal_id ? 'owned' : 'gone';
   }

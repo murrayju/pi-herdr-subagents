@@ -256,12 +256,21 @@ test('classify a Herdr pane as gone only when Herdr says so', () => {
     { pane_id: 'wB:p7' },
     { pane_id: 'wB:p7', terminal_id: undefined },
     { pane_id: 'wB:p7', terminal_id: '  ' },
-    { pane_id: '', terminal_id: 'term_original' },
   ])
     assert.throws(
       () => paneOwnership(recorded as unknown as PaneRef, { pane }),
       /Incomplete pane/,
     );
+  // A blank saved pane ID makes Herdr answer pane_not_found; that answer must
+  // not release a worker whose socket still answers.
+  assert.throws(
+    () =>
+      paneOwnership(
+        { pane_id: '  ', terminal_id: 'term_original' },
+        { error: notFound },
+      ),
+    /Incomplete pane/,
+  );
 
   // Whitespace is trimmed and a moved pane ID is not a mismatch: only the
   // terminal decides.
