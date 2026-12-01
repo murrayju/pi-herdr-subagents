@@ -55,7 +55,9 @@ export const socketPath = (dir: string) => join(dir, 'worker.sock');
 export const shellQuote = (value: string) =>
   `'${value.replaceAll("'", "'\\''")}'`;
 
-/** The `code` of a Herdr CLI error, which the extension carries in the message. */
+/**
+ * The `code` of a Herdr CLI error, which the extension carries in the message.
+ */
 export function herdrErrorCode(error: unknown): string | undefined {
   const match = /"code"\s*:\s*"([a-z_]+)"/.exec(String(error));
   return match?.[1];
@@ -65,41 +67,61 @@ export function herdrErrorCode(error: unknown): string | undefined {
 export const paneNotFound = (error: unknown) =>
   herdrErrorCode(error) === 'pane_not_found';
 
+const id = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
+
 /**
- * A pane payload is only usable when it names both the pane and its terminal.
- * Anything else is inconclusive, never evidence that a pane is gone.
+ * A pane reference is only usable when it names both the pane and its terminal.
+ * Anything else is inconclusive, never evidence that a pane is gone, so this
+ * throws instead of returning a partial reference.
  */
-export function paneRef(value: unknown): PaneRef {
+export function paneRef(value: unknown, source = 'Herdr'): PaneRef {
   const pane = value as Partial<PaneRef> | undefined;
-  if (
-    typeof pane?.pane_id !== 'string' ||
-    !pane.pane_id ||
-    typeof pane.terminal_id !== 'string' ||
-    !pane.terminal_id
-  )
-    throw new Error('Herdr returned an incomplete worker pane.');
-  return { pane_id: pane.pane_id, terminal_id: pane.terminal_id };
+  const paneId = id(pane?.pane_id);
+  const terminalId = id(pane?.terminal_id);
+  if (!paneId || !terminalId)
+    throw new Error(`Incomplete pane from ${source}.`);
+  return { pane_id: paneId, terminal_id: terminalId };
 }
 
 /**
- * Decide whether the recorded pane still belongs to the worker.
- * A pane Herdr no longer knows, or a pane whose terminal was replaced, is gone;
- * every other lookup failure, including a malformed pane, is rethrown so close
- * cannot hide it.
+ * Decide whether the recorded pane still belongs to the worker. The terminal
+ * decides: a move may change the pane ID but not the terminal. A pane Herdr no
+ * longer knows, or one whose terminal was replaced, is gone; every other lookup
+ * failure, including an unusable recorded or returned pane, is rethrown so
+ * close cannot hide it.
  */
 export function paneOwnership(
   recorded: PaneRef,
   lookup: PaneLookup,
 ): PaneOwnership {
   if ('pane' in lookup) {
+    const mine = paneRef(recorded, 'the saved worker');
     const found = paneRef(lookup.pane);
-    return found.terminal_id === recorded.terminal_id ? 'owned' : 'gone';
+    return found.terminal_id === mine.terminal_id ? 'owned' : 'gone';
   }
   if (paneNotFound(lookup.error)) return 'gone';
   throw lookup.error;
 }
 
 const closure: WorkerClosure = { closed: true, connected: false };
+
+/**
+ * What a worker that lost its pane or socket records: it is disconnected, and
+ * its last known output is kept. The explanation only fills an empty output, so
+ * a saved launch error or last turn text is never replaced.
+ */
+export function disconnectChange(output: string): {
+  status: 'disconnected';
+  output?: string;
+} {
+  return {
+    status: 'disconnected',
+    ...(output ? {} : { output: disconnectOutput }),
+  };
+}
+
+const releaseChange = (status: string, output: string): WorkerClosure =>
+  active(status) ? { ...closure, ...disconnectChange(output) } : closure;
 
 export type CloseState =
   | { kind: 'closed' }
@@ -120,13 +142,7 @@ export function closePlan(state: CloseState): ClosePlan {
     case 'gone':
       return {
         action: 'release',
-        change: active(state.status)
-          ? {
-              ...closure,
-              status: 'disconnected',
-              ...(state.output ? {} : { output: disconnectOutput }),
-            }
-          : closure,
+        change: releaseChange(state.status, state.output),
       };
     case 'pane': {
       if (!state.latest || active(state.latest.status))

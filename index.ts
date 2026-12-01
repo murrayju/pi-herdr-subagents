@@ -18,7 +18,7 @@ import {
   active,
   addUsage,
   closePlan,
-  disconnectOutput,
+  disconnectChange,
   formatUsage,
   isWorkerDir,
   maxPromptBytes,
@@ -162,18 +162,16 @@ export default function (pi: ExtensionAPI) {
     try {
       change = { ...(await workerRequest(worker.dir)), connected: true };
     } catch {
-      change = { connected: false };
       const gone = active(worker.status) && (await paneGone(worker));
       if (gone) await rm(worker.dir, { recursive: true, force: true });
-      if (
+      const lost =
         active(worker.status) &&
         (worker.connected ||
           gone ||
-          Date.now() - worker.launchedAt >= startupMs)
-      ) {
-        change.status = 'disconnected';
-        change.output = disconnectOutput;
-      }
+          Date.now() - worker.launchedAt >= startupMs);
+      change = lost
+        ? { connected: false, ...disconnectChange(worker.output) }
+        : { connected: false };
     }
     if (!mutations.has(worker.id)) save(worker, change);
   }
@@ -259,16 +257,13 @@ export default function (pi: ExtensionAPI) {
     if (worker.closed) return closePlan({ kind: 'closed' });
     if (worker.server !== serverSocket)
       return closePlan({ kind: 'unavailable' });
+    const { status, output } = worker;
     const ownership = paneOwnership(
       worker.pane,
       await paneLookup(worker.pane.pane_id),
     );
     return ownership === 'gone'
-      ? closePlan({
-          kind: 'gone',
-          status: worker.status,
-          output: worker.output,
-        })
+      ? closePlan({ kind: 'gone', status, output })
       : closePlan({
           kind: 'pane',
           latest: await workerRequest(worker.dir).catch(() => undefined),

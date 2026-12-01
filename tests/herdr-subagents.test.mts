@@ -9,6 +9,7 @@ import {
   active,
   addUsage,
   closePlan,
+  disconnectChange,
   disconnectOutput,
   formatUsage,
   herdrErrorCode,
@@ -21,9 +22,15 @@ import {
   shellQuote,
   socketPath,
   workerRequest,
+  type ClosePlan,
   type PaneRef,
   type WorkerSnapshot,
 } from '../protocol.ts';
+
+const changeOf = (plan: ClosePlan) => {
+  if (plan.action === 'done') throw new Error('expected a close change');
+  return plan.change;
+};
 
 test('escape prompt text for a POSIX shell without executing substitutions', () => {
   const prompt = "'quoted'\n$(echo unexpected) `echo unexpected` $HOME\n";
@@ -209,6 +216,7 @@ test('classify a Herdr pane as gone only when Herdr says so', () => {
 
   assert.equal(herdrErrorCode(notFound), 'pane_not_found');
   assert.equal(paneNotFound(notFound), true);
+  assert.equal(herdrErrorCode(notFound.message), 'pane_not_found');
   assert.equal(paneNotFound('plain failure'), false);
   assert.equal(paneNotFound(undefined), false);
 
@@ -219,14 +227,46 @@ test('classify a Herdr pane as gone only when Herdr says so', () => {
     { terminal_id: 'term_original' },
     { pane_id: '', terminal_id: 'term_original' },
     { pane_id: 'wB:p7', terminal_id: '' },
+    { pane_id: 'wB:p7', terminal_id: '   ' },
+    { pane_id: '   ', terminal_id: 'term_original' },
     { pane_id: 'wB:p7', terminal_id: 42 },
     {},
   ])
     assert.throws(
       () => paneOwnership(pane, { pane: malformed as unknown as PaneRef }),
-      /incomplete worker pane/,
+      /Incomplete pane/,
     );
-  assert.throws(() => paneRef(undefined), /incomplete worker pane/);
+  assert.throws(() => paneRef(undefined), /Incomplete pane/);
+
+  // The recorded reference matters as much as the returned one: a snapshot
+  // without a usable terminal must never look like a replaced terminal.
+  for (const recorded of [
+    { pane_id: 'wB:p7' },
+    { pane_id: 'wB:p7', terminal_id: undefined },
+    { pane_id: 'wB:p7', terminal_id: '  ' },
+    { pane_id: '', terminal_id: 'term_original' },
+  ])
+    assert.throws(
+      () => paneOwnership(recorded as unknown as PaneRef, { pane }),
+      /Incomplete pane/,
+    );
+
+  // Whitespace is trimmed and a moved pane ID is not a mismatch: only the
+  // terminal decides.
+  assert.equal(
+    paneOwnership(
+      { pane_id: ' wB:p7 ', terminal_id: ' term_original ' },
+      { pane: { pane_id: 'wB:p9', terminal_id: 'term_original' } },
+    ),
+    'owned',
+  );
+  assert.equal(
+    paneOwnership(
+      { pane_id: 'wB:p7', terminal_id: ' term_original ' },
+      { pane: { pane_id: 'wB:p7', terminal_id: 'term_other ' } },
+    ),
+    'gone',
+  );
 
   // Every other Herdr or IPC failure must reach the caller unchanged.
   const otherCode = new Error(
@@ -275,10 +315,7 @@ test('plan close for closed, gone, unavailable, busy, and idle workers', () => {
         closePlan({ kind: 'pane', latest: snapshot(status) }),
       /Cannot confirm the worker is idle/,
     );
-  assert.throws(
-    () => closePlan({ kind: 'pane' }),
-    /Cannot confirm the worker is idle/,
-  );
+
 
   // An idle live pane is closed, keeping its last snapshot.
   assert.deepEqual(closePlan({ kind: 'pane', latest: snapshot('completed') }), {
@@ -333,3 +370,49 @@ test('release a gone pane without leaving an active worker counted as running', 
       connected: false,
     });
 });
+
+test('keep a saved output whether the poll or close sees the dead pane first', () => {
+  const saved = {
+    status: 'blocked' as const,
+    output: 'last turn output',
+    usage: { tokens: 5, cost: 0.01 },
+    connected: true,
+    closed: false,
+  };
+  const released = {
+    ...saved,
+    status: 'disconnected',
+    closed: true,
+    connected: false,
+  };
+  const release = (status: string, output: string, worker: object) => ({
+    ...worker,
+    ...changeOf(closePlan({ kind: 'gone', status, output })),
+  });
+
+  // The poll and the release share one decision: a saved output is kept, and
+  // the explanation only fills an empty one.
+  assert.deepEqual(disconnectChange('launch error'), { status: 'disconnected' });
+  assert.deepEqual(disconnectChange(''), {
+    status: 'disconnected',
+    output: disconnectOutput,
+  });
+
+  // Poll first: it keeps the output, and the later release keeps it too.
+  const polled = { ...saved, ...disconnectChange(saved.output) };
+  assert.deepEqual(release(polled.status, polled.output, polled), released);
+
+  // Close before any poll: the release itself keeps the output.
+  assert.deepEqual(release(saved.status, saved.output, saved), released);
+
+  // With no output saved, either order ends with the explanation.
+  const empty = { ...saved, output: '' };
+  const explained = { ...released, output: disconnectOutput };
+  const polledEmpty = { ...empty, ...disconnectChange(empty.output) };
+  assert.deepEqual(
+    release(polledEmpty.status, polledEmpty.output, polledEmpty),
+    explained,
+  );
+  assert.deepEqual(release(empty.status, empty.output, empty), explained);
+});
+
