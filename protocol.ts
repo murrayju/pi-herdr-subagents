@@ -62,10 +62,13 @@ export const shellQuote = (value: string) =>
  * with a string `error.code` counts, so nested codes and truncated JSON do not.
  */
 export function herdrErrorCode(error: unknown): string | undefined {
+  const message = (error as { message?: unknown } | null)?.message;
   const text =
-    typeof error === 'object' && error !== null && 'message' in error
-      ? (error as Error).message
-      : String(error);
+    typeof message === 'string'
+      ? message
+      : typeof error === 'string'
+        ? error
+        : String(error);
   for (const line of text.split('\n').reverse()) {
     let parsed: unknown;
     try {
@@ -73,7 +76,7 @@ export function herdrErrorCode(error: unknown): string | undefined {
     } catch {
       continue;
     }
-    const code = (parsed as { error?: { code?: unknown } }).error?.code;
+    const code = (parsed as { error?: { code?: unknown } } | null)?.error?.code;
     if (typeof code === 'string' && code) return code;
   }
   return undefined;

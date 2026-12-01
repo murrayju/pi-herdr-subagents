@@ -231,6 +231,15 @@ test('classify a Herdr pane as gone only when Herdr says so', () => {
   assert.equal(paneNotFound('{"error":{"code":"pane_not_found"'), false);
   assert.equal(herdrErrorCode('{"error":{"code":42}}'), undefined);
   assert.equal(herdrErrorCode('Herdr pane close failed.'), undefined);
+  // Odd input must yield undefined instead of throwing: a JSON null line, a
+  // JSON array, and an object whose message is not a string.
+  assert.equal(herdrErrorCode('null'), undefined);
+  assert.equal(herdrErrorCode('[1,2]'), undefined);
+  assert.equal(herdrErrorCode({ message: null }), undefined);
+  assert.equal(
+    herdrErrorCode('{"error":{"code":"pane_not_found"}}\nnull'),
+    'pane_not_found',
+  );
 
   // A wrapper warning line must reveal the envelope, not hide it.
   const line = '{"error":{"code":"pane_not_found","id":"cli:pane:get"}}';
